@@ -732,20 +732,78 @@ fn export_backup_blocking(
     })
 }
 
+
+fn looks_like_import_root(p: &Path) -> bool {
+    if p.join("backup.json").is_file() {
+        return true;
+    }
+    if p.join("config").join("settings.json").is_file() {
+        return true;
+    }
+    if p.join("identities").is_dir() && (p.join("config").is_dir() || p.join("media").is_dir() || p.join("server").is_dir()) {
+        return true;
+    }
+    if p.join("server").join("data.json").is_file() && p.join("media").is_dir() {
+        return true;
+    }
+    p.join("media").is_dir()
+}
+
+/// 选定一个文件夹后自动识别：本身是备份/作品库根，或它的直接子目录里恰好有一个。
+fn find_import_root(p: &Path) -> Result<PathBuf, String> {
+    if looks_like_import_root(p) {
+        return Ok(p.to_path_buf());
+    }
+    fn walk(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+        if depth > 2 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || matches!(name.as_str(), "media" | "data" | "node_modules" | "target" | "server") {
+                continue;
+            }
+            if looks_like_import_root(&path) {
+                out.push(path);
+            } else {
+                walk(&path, depth + 1, out);
+            }
+        }
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    walk(p, 0, &mut candidates);
+    match candidates.len() {
+        0 => Err("未识别到可导入的内容：请选择包含 backup.json、config/、identities/、media/ 或 server/data.json 的文件夹".into()),
+        1 => Ok(candidates.remove(0)),
+        _ => {
+            let list = candidates.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join("；");
+            Err(format!("这个文件夹里有多个可导入的作品库/备份，请直接选择其中一个：{list}"))
+        }
+    }
+}
+
 fn import_backup_blocking(root: &Path, src: &Path) -> Result<BackupReport, String> {
     if !src.is_dir() {
         return Err("请选择备份文件夹".into());
     }
+    let src = find_import_root(src)?;
     let manifest_path = src.join("backup.json");
-    if !manifest_path.is_file() {
-        return Err("这不是有效的备份：缺少 backup.json".into());
+    if manifest_path.is_file() {
+        let manifest_text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("读取 backup.json 失败：{e}"))?;
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
+            .map_err(|e| format!("backup.json 不是有效 JSON：{e}"))?;
+        if manifest.get("app").and_then(|v| v.as_str()) != Some("private-screening") {
+            return Err("backup.json 不是 Private Screening 的备份".into());
+        }
     }
-    let manifest_text = std::fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("读取 backup.json 失败：{e}"))?;
-    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
-        .map_err(|e| format!("backup.json 不是有效 JSON：{e}"))?;
-    if manifest.get("app").and_then(|v| v.as_str()) != Some("private-screening") {
-        return Err("backup.json 不是 Private Screening 的备份".into());
+    if std::fs::canonicalize(&src).ok() == std::fs::canonicalize(root).ok() {
+        return Err("不能从当前程序目录本身导入".into());
     }
     let has_payload = src.join("config").is_dir() || src.join("identities").is_dir() || src.join("media").is_dir();
     if !has_payload {

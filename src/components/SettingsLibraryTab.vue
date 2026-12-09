@@ -38,13 +38,13 @@ async function exportBackup(includeMedia: boolean) {
 
 async function importBackup() {
   try {
-    const dir = await pickFolder("选择备份文件夹", "");
+    const dir = await pickFolder("选择备份文件夹，或包含备份的上级文件夹", "");
     if (!dir) return;
-    if (!window.confirm("导入会覆盖当前 config/ 与 identities/；如果备份包含 media/，同名媒体也会被覆盖。\n\n导入前会自动备份当前配置。继续？")) return;
+    if (!window.confirm("会自动识别所选文件夹（或其子文件夹）中的备份/作品库。\n\n导入会覆盖当前 config/ 与 identities/；如果备份包含 media/，同名媒体也会被覆盖。\n\n导入前会自动备份当前配置。继续？")) return;
     backupBusy.value = true;
     const report = await importBackupApi(dir);
     if (report.uiPreferences) localStorage.setItem("lumen.ui.v1", report.uiPreferences);
-    backupMsg.value = `已导入 ${report.files} 个文件；导入前备份：${report.safetyPath ?? "无"}`;
+    backupMsg.value = `已从 ${report.path} 导入 ${report.files} 个文件；导入前备份：${report.safetyPath ?? "无"}`;
     toast("备份已导入，正在刷新…", "ok");
     window.setTimeout(() => window.location.reload(), 650);
   } catch (e) {

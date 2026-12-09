@@ -549,7 +549,7 @@ Private Screening/
 
 - **导出配置备份**：复制 `config/`、`identities/`、`server/data.json`，以及界面偏好到 `config/ui-preferences.json`；不含媒体。
 - **导出完整备份**：在上述内容上再复制 `media/`，用于换机或整库迁移。
-- **导入备份**：校验 `backup.json` 后覆盖当前 `config/` 与 `identities/`；备份里如果有 `media/`，同名媒体也会被覆盖；导入前自动把当前配置备份到 `backup-before-import-<时间戳>/`。
+- **导入备份**：选定文件夹后自动识别——本身是备份/作品库根，或它的直接/二级子文件夹里恰好有一个；`backup.json` 有则校验，没有则按 `config/`、`identities/`、`media/`、`server/data.json` 结构识别。导入会覆盖当前 `config/` 与 `identities/`；备份里如果有 `media/`，同名媒体也会被覆盖；导入前自动把当前配置备份到 `backup-before-import-<时间戳>/`。
 
 备份不会包含 `data/`（缩略图/WebView2 缓存）和 `server/dup-cache.json`，这些可重新生成。
 

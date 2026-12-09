@@ -175,7 +175,7 @@ Private Screening/
 - **导入备份**：覆盖当前 `config/` 与 `identities/`；备份里如果有 `media/`，同名媒体也会被覆盖；
 - 导入前会自动把当前配置备份到程序目录的 `backup-before-import-<时间戳>/`。
 
-备份文件夹里的 `backup.json` 是清单，导入时校验；不要把 `data/` 缓存或 `server/dup-cache.json` 手动混进去。
+导入时自动识别：可以直接选备份文件夹，也可以选包含备份的上级文件夹；也识别旧作品库根（`media/` + `identities/` 或 `server/data.json`）。备份里的 `backup.json` 有则校验，没有也能按目录结构导入。
 
 ## 构建与发布
 
