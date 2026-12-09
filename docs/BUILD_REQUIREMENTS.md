@@ -118,43 +118,38 @@ cd L:\lumen-desktop
 npm run desktop:build
 ~~~
 
-## 3. 作品库目录
+## 3. 程序目录（作品库 + 运行数据）
 
-应用读取的是“作品库根目录”，结构如下：
+正式版固定以程序目录为作品库，首次启动自动创建：
 
 ~~~text
-library-root/
-├─ media/
-│  └─ <作者>/<作品>/*.jpg|*.png|*.mp4
-├─ identities/            # 可选：作者/作品身份牌
-│  ├─ registry.json
-│  └─ <分类>/<作者>/...
-└─ server/
-   └─ data.json           # 可选：板块/归属/资料
-~~~
-
-- server/data.json 缺失是允许的，会按空库处理；
-- 至少要存在 media/ 或 server/ 之一，目录才会被识别为作品库；
-- 首次启动可在「偏好设置 → 作品库」里选择根目录，路径写入 exe 同目录的 config/settings.json。
-
-## 3.1 运行目录（正式版）
-
-~~~
 Private Screening/
 ├─ private-screening.exe
 ├─ WebView2Loader.dll
-├─ config/            settings.json / overrides.json
-└─ data/              thumb-cache / webview2
+├─ media/
+│  └─ <作者>/<作品>/*.jpg|*.png|*.mp4
+├─ identities/
+│  ├─ registry.json
+│  └─ <分类>/<作者>/...
+├─ config/
+│  ├─ settings.json
+│  └─ overrides.json
+└─ data/
+   ├─ thumb-cache/
+   └─ webview2/
 ~~~
 
-旧版 .runtime/ 首次启动会自动迁移到 config/ 与 data/；开发模式仍使用项目内 .runtime/。
+- 导入作品、添加作者、编辑归属直接写入程序目录的 media/ 与 identities/；
+- 不再读取程序目录之外的作品库；
+- 旧版 .runtime/ 首次启动自动迁移到 config/ 与 data/；
+- 开发模式仍使用项目根作品库与项目内 .runtime/，方便调试。
 
 ## 4. 环境变量
 
 | 变量 | 作用 |
 |---|---|
-| LUMEN_LIBRARY_ROOT | 作品库根目录（低于应用内设置） |
-| LUMEN_DATA_DIR | 覆盖运行数据根目录；默认使用 exe 同目录的 config/ 与 data/ |
+| LUMEN_LIBRARY_ROOT | 仅开发模式有效；正式版作品库固定在程序目录 |
+| LUMEN_DATA_DIR | 覆盖 config/ 与 data/ 的基础目录；正式版不建议设置 |
 | LUMEN_FFMPEG | ffmpeg 可执行文件路径 |
 | LUMEN_WEBVIEW_ARGS | 传给 WebView2 的额外参数，例如 --remote-debugging-port=9222 |
 

@@ -104,8 +104,8 @@ npm run desktop:dev
 
 ### 第一次打开
 
-启动后如果提示「未找到数据目录」，在 **偏好设置 → 作品库** 里选择作品库根目录。
-路径会保存到 exe 同目录的 config/settings.json，下次直接打开。
+程序目录就是作品库。首次启动会在 exe 同级自动创建 `media/`、`identities/`、`config/`、`data/`；
+之后导入作品、添加作者都会直接写入这些目录，不再从其他位置索引。
 
 ## 架构
 
@@ -114,7 +114,7 @@ flowchart LR
   A["Vue 3 界面"] -->|Tauri IPC| B["Rust 命令层"]
   A -->|本地 HTTP| C["axum · 127.0.0.1"]
   B --> C
-  C --> D[("作品库<br/>media / identities / server")]
+  C --> D[("作品库<br/>程序目录 media / identities")]
   C --> E[("config/ 设置<br/>data/ 缩略图 / WebView2")]
 ~~~
 
@@ -141,29 +141,19 @@ private-screening/
 └─ package.json
 ~~~
 
-## 作品库
+## 程序目录（作品库 + 运行数据）
+
+正式版把作品库与运行数据都放在程序目录，安装包 / 绿色版解压后目录本身就是完整作品库：
 
 ~~~text
-library-root/
-├─ media/
-│  └─ <作者>/<作品>/*.jpg|*.png|*.mp4
-├─ identities/              作者 / 作品身份牌（可选）
-│  ├─ registry.json
-│  └─ <分类>/<作者>/...
-└─ server/
-   └─ data.json             板块 / 归属 / 资料（可选）
-~~~
-
-- server/data.json 缺失时按空库处理；
-- 至少存在 media/ 或 server/ 之一，目录才会被识别为作品库；
-- 媒体与身份牌是用户数据，永远不要提交到仓库。
-
-## 运行目录（正式版）
-
-~~~
 Private Screening/
 ├─ private-screening.exe
 ├─ WebView2Loader.dll
+├─ media/
+│  └─ <作者>/<作品>/*.jpg|*.png|*.mp4
+├─ identities/
+│  ├─ registry.json
+│  └─ <分类>/<作者>/...
 ├─ config/
 │  ├─ settings.json
 │  └─ overrides.json
@@ -172,10 +162,20 @@ Private Screening/
    └─ webview2/
 ~~~
 
-- config/ 保存界面设置与覆盖层；
-- data/ 保存缩略图缓存与 WebView2 用户数据；
-- 旧版的 .runtime/ 会在首次启动时自动迁移；
-- 开发模式仍使用项目内 .runtime/，不污染源码目录。
+- 首次启动自动创建 media/、identities/、config/、data/；
+- 导入作品、添加作者、编辑归属都会直接写入程序目录下的 media/ 与 identities/；
+- 不再读取源码树、安装目录之外的作品库；
+- 旧版的 .runtime/ 会在首次启动时自动迁移到 config/ 与 data/；
+- 开发模式仍使用项目内 .runtime/ 与项目根作品库，方便调试。
+
+## 备份与迁移
+
+- **导出配置备份**：`config/` + `identities/` + `server/data.json` + 界面偏好，不含媒体；
+- **导出完整备份**：在配置备份基础上加上 `media/`，适合换机或整库迁移；
+- **导入备份**：覆盖当前 `config/` 与 `identities/`；备份里如果有 `media/`，同名媒体也会被覆盖；
+- 导入前会自动把当前配置备份到程序目录的 `backup-before-import-<时间戳>/`。
+
+备份文件夹里的 `backup.json` 是清单，导入时校验；不要把 `data/` 缓存或 `server/dup-cache.json` 手动混进去。
 
 ## 构建与发布
 
@@ -213,8 +213,8 @@ npm run desktop:build
 
 | 变量 | 作用 |
 | --- | --- |
-| LUMEN_LIBRARY_ROOT | 作品库根目录（低于应用内设置） |
-| LUMEN_DATA_DIR | 覆盖运行数据根目录；默认使用 exe 同目录的 config/ 与 data/ |
+| LUMEN_LIBRARY_ROOT | 仅开发模式有效；正式版作品库固定在程序目录 |
+| LUMEN_DATA_DIR | 覆盖 config/ 与 data/ 的基础目录；正式版不建议设置 |
 | LUMEN_FFMPEG | ffmpeg 可执行文件路径 |
 | LUMEN_WEBVIEW_ARGS | 额外 WebView2 参数，例如远程调试端口 |
 

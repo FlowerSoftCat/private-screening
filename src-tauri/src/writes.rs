@@ -229,19 +229,26 @@ pub(crate) fn registry_path(root: &Path) -> PathBuf {
 
 /// 旧实现 侧 `PROJECT_ROOT` = 作品库根目录；`mediaDir` 相对它解析。
 pub(crate) fn media_root(root: &Path) -> PathBuf {
-    let cfg = root.join("server").join("config.json");
-    let raw = fs::read_to_string(cfg)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|v| v.get("mediaDir").and_then(Value::as_str).map(str::to_string))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "media".to_string());
-    let p = Path::new(&raw);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
+    #[cfg(not(debug_assertions))]
+    {
+        root.join("media")
+    }
+    #[cfg(debug_assertions)]
+    {
+        let cfg = root.join("server").join("config.json");
+        let raw = fs::read_to_string(cfg)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|v| v.get("mediaDir").and_then(Value::as_str).map(str::to_string))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "media".to_string());
+        let p = Path::new(&raw);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
     }
 }
 

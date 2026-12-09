@@ -57,6 +57,25 @@ export async function importConfig(): Promise<string | null> {
   return invoke<string | null>("import_config");
 }
 
+export interface BackupReport {
+  path: string;
+  files: number;
+  bytes: number;
+  mediaIncluded: boolean;
+  safetyPath?: string | null;
+  uiPreferences?: string | null;
+}
+
+/** 导出 config/ + identities/ + server/ 配置；includeMedia 时连同 media/ 一起复制。 */
+export async function exportBackup(destParent: string, includeMedia: boolean, uiJson: string): Promise<BackupReport> {
+  return invoke<BackupReport>("export_backup", { destParent, includeMedia, uiJson });
+}
+
+/** 导入备份文件夹；返回导入统计、导入前安全备份路径和界面偏好。 */
+export async function importBackup(src: string): Promise<BackupReport> {
+  return invoke<BackupReport>("import_backup", { src });
+}
+
 export type DirListing = { path: string; parent: string | null; dirs: { name: string; path: string }[]; files: string[]; roots: string[] };
 export async function listDirectory(path?: string): Promise<DirListing> {
   return invoke<DirListing>("list_directory", { path: path || null });

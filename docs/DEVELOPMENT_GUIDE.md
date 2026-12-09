@@ -8,7 +8,10 @@
 - 运行、构建、调试、清理分别依赖什么。
 - 哪些东西是源码，哪些是可再生成产物，哪些绝对不能乱删。
 
-> **0.6.0 起的运行目录**：正式版把运行数据拆成 exe 同目录的 `config/`（settings.json / overrides.json）与 `data/`（thumb-cache / webview2）；旧版 `.runtime/` 会在首次启动时自动迁移。开发模式仍使用项目内 `.runtime/`。本文后续出现 `.runtime/` 的段落，如无特别说明，指的是开发模式或旧版布局。
+> **0.6.0 起的程序目录**：正式版把作品库与运行数据都固定在 exe 同级：
+> `media/`（作品媒体）、`identities/`（作者/作品身份牌）、`config/`（settings.json / overrides.json）、`data/`（thumb-cache / webview2）。
+> 首次启动自动创建，添加作品/作者直接写入这里，不再读取程序目录之外的作品库；旧版 `.runtime/` 会自动迁移。
+> 开发模式仍使用项目根作品库与项目内 `.runtime/`。本文后续出现 `.runtime/` 或“选择作品库根目录”的段落，如无特别说明，指的是开发模式或旧版行为。
 
 ## 1. 先建立整体印象
 
@@ -511,61 +514,44 @@ Tauri 2 的权限配置。
 - `gen/schemas/` 是 Tauri 自动生成的配置 schema，不要手写业务代码。
 - `icons/` 是打包图标，`tauri.conf.json` 会引用。
 
-## 7. 外部作品库和运行数据
+## 7. 程序目录：作品库与运行数据
 
-### 7.1 外部作品库
-
-作品库位置由用户决定，不再写死。应用内「偏好设置 → 作品库位置」选择后写入运行目录 `.runtime/settings.json`。启动解析顺序为：
-
-1. `settings.json` 的 `libraryRoot`；
-2. 环境变量 `LUMEN_LIBRARY_ROOT`；
-3. 从程序目录向上搜索含 `server/data.json` 或 `media/` 的目录。
-
-参考来源所使用的库（`D:\Project Collection\douyin-offline-preview`）只是其中一种，不作为默认值，也不是 Private Screening 项目的一部分。
-
-至少需要：
+正式版固定以程序目录（exe 同级）为作品库，首次启动自动创建：
 
 ```text
-<作品库根目录>/
-├─ server/
-│  ├─ data.json           可选（缺失视为空库：无板块 / 归属 / 作者资料）
-│  ├─ config.json         可选（mediaDir；缺省为 media/）
-│  └─ thumb-cache/        可选，旧缩略图缓存
-└─ media/                 作品媒体文件
+Private Screening/
+├─ private-screening.exe
+├─ WebView2Loader.dll
+├─ media/                 作品媒体文件
+│  └─ <作者>/<作品>/
+├─ identities/            作者 / 作品身份牌
+│  ├─ registry.json
+│  └─ <分类>/<作者>/...
+├─ config/
+│  ├─ settings.json
+│  └─ overrides.json
+└─ data/
+   ├─ thumb-cache/
+   └─ webview2/
 ```
 
-为什么把作品库放在项目外：
+- 导入作品、添加作者、编辑归属直接写入 `media/` 与 `identities/`；
+- 不再读取程序目录之外的作品库，也不依赖源码树；
+- `config/` 只属于桌面端，不会写入作品库的 `server/data.json`；
+- 删除 `config/` 或 `data/` 只重置设置 / 缓存，不影响媒体；
+- 旧版 `.runtime/` 首次启动自动迁移到 `config/` 与 `data/`。
 
-- 媒体文件很大，不能塞进客户端仓库。
-- 网页版和桌面端共用同一份库。
-- 清理客户端代码时不应该误删媒体。
-- 客户端暂时只读，避免改坏原库。
+开发模式（`npm run desktop:dev`）为了不污染安装目录，仍使用项目根作品库和项目内 `.runtime/`；`settings.json`、`LUMEN_LIBRARY_ROOT` 的解析只在这个模式下保留。
 
-### 7.2 项目内运行数据 `.runtime/`
+### 7.1 配置备份与恢复
 
-这是桌面端默认的数据目录：
+设置页提供三种操作：
 
-```text
-.runtime/
-├─ webview2/
-│  ├─ EBWebView/
-│  └─ ...                localStorage、缓存、GPU 缓存等
-├─ thumb-cache/
-│  └─ *.webp             桌面端生成的封面缓存
-├─ settings.json         应用内选择的作品库位置等本地设置
-└─ overrides.json        本地覆盖层：模块 / 作者资料等用户编辑（缺省=空覆盖层）
-```
+- **导出配置备份**：复制 `config/`、`identities/`、`server/data.json`，以及界面偏好到 `config/ui-preferences.json`；不含媒体。
+- **导出完整备份**：在上述内容上再复制 `media/`，用于换机或整库迁移。
+- **导入备份**：校验 `backup.json` 后覆盖当前 `config/` 与 `identities/`；备份里如果有 `media/`，同名媒体也会被覆盖；导入前自动把当前配置备份到 `backup-before-import-<时间戳>/`。
 
-`settings.json` 与 `overrides.json` 只属于桌面端，不会写入共享作品库的 `server/data.json`。
-
-设计目的：
-
-- 所有运行数据都在项目目录内，方便定位和清理。
-- 不往 C 盘用户目录写应用缓存。
-- 删除 `.runtime/` 等于重置界面偏好、最近播放记录和缩略图缓存。
-- `.runtime/` 已被 `.gitignore` 忽略，不会被当成源码提交。
-
-如果项目被移动，`.runtime/` 应该一起移动，或者直接删除让程序重建。
+备份不会包含 `data/`（缩略图/WebView2 缓存）和 `server/dup-cache.json`，这些可重新生成。
 
 ## 8. 运行链路
 
@@ -767,8 +753,8 @@ ar = "D:/Project Collection/lumen-desktop/.toolchain/w64devkit/w64devkit/bin/ar.
 
 ```powershell
 Set-Location "D:\Project Collection\lumen-desktop"
-# 作品库可在应用内「偏好设置 → 作品库位置」设置；也可临时用环境变量（仅未在应用内设置时生效）
-$env:LUMEN_LIBRARY_ROOT = "<你的作品库根目录>"
+# 正式版作品库固定在程序目录，不需要设置 LUMEN_LIBRARY_ROOT / LUMEN_DATA_DIR
+Remove-Item Env:LUMEN_LIBRARY_ROOT -ErrorAction SilentlyContinue
 Remove-Item Env:LUMEN_DATA_DIR -ErrorAction SilentlyContinue
 & ".\src-tauri\target\release\private-screening.exe"
 ```
@@ -776,8 +762,9 @@ Remove-Item Env:LUMEN_DATA_DIR -ErrorAction SilentlyContinue
 正常时，终端或调试输出会出现类似日志：
 
 ```text
-[lumen] runtime dir: D:\Project Collection\lumen-desktop\.runtime
-[lumen] library loaded: 4922 works, 302 authors, err=None
+[lumen] config dir: <程序目录>\config
+[lumen] data dir: <程序目录>\data
+[lumen] library loaded: ... works, ... authors, err=None
 [lumen] server on 12345
 ```
 
@@ -805,14 +792,15 @@ npm run desktop:dev
 
 - 把 `.toolchain/w64devkit/w64devkit/bin` 和 `%USERPROFILE%\.cargo\bin` 补进 `PATH`，否则会出现 `dlltool.exe: program not found`。
 - 项目路径含空格时自动 `subst` 一个空闲盘符，并把 `TMP` / `TEMP` 指到映射盘下的 `.tmp`；退出时自动删除映射。
-- 始终设置 `LUMEN_DATA_DIR`；只有显式传入 `-LibraryRoot` 时才设置 `LUMEN_LIBRARY_ROOT`，否则交给应用按 settings / env / 搜索解析。开发窗口和 release 窗口共用同一份 `.runtime/` 与同一份应用内设置。
+- 只在显式传入 `-DataDir` 时设置 `LUMEN_DATA_DIR`；只有显式传入 `-LibraryRoot` 时才设置 `LUMEN_LIBRARY_ROOT`。不传时 release 使用程序目录，dev 使用项目根作品库与项目内 `.runtime/`。
 
-注意：开发模式和 release 程序共用 `.runtime/webview2`，不要同时开两个窗口（WebView2 用户数据目录会互相占用）。只需要“确认打包后的行为”时，再走 release 构建。
+注意：开发模式与 release 使用不同的数据目录，可以同时打开；只有同一个 `data/webview2` 被两个进程占用时才会冲突。
 
 ### 11.3 双击 exe 与命令行启动的区别
 
-- 双击 exe：按 `settings.json` → `LUMEN_LIBRARY_ROOT` → 向上搜索解析；都没有时界面提供「选择作品库目录」入口。
-- 命令行启动：可以显式设置 `LUMEN_LIBRARY_ROOT`（仅在应用内未设置时生效），适合有多个作品库或测试库时切换。
+- 双击 exe（正式版）：作品库固定在程序目录，首次启动自动创建 `media/`、`identities/`、`config/`、`data/`，不读取其他位置。
+- 命令行启动（正式版）：`LUMEN_LIBRARY_ROOT` 不再生效；作品库始终是程序目录。
+- 开发模式：为了调试方便，仍按 `settings.json` → `LUMEN_LIBRARY_ROOT` → 向上搜索解析。
 - 双击时如果窗口一闪而过，先用 PowerShell 启动，才能看到 stderr 里的错误。
 
 ### 11.4 测试启动脚本
@@ -859,8 +847,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\start-lumen.ps1"
 
 | 变量 | 默认值 | 作用 | 普通使用是否要设 |
 | --- | --- | --- | --- |
-| `LUMEN_LIBRARY_ROOT` | 空 | 指定作品库根目录；仅在应用内未设置时生效 | 一般不用设，用应用内「作品库位置」 |
-| `LUMEN_DATA_DIR` | 项目根 `.runtime/` | 覆盖运行数据根目录 | 不建议设；只在调试或搬移数据时用 |
+| `LUMEN_LIBRARY_ROOT` | 空 | 仅开发模式指定作品库；正式版固定程序目录 | 正式版不用设 |
+| `LUMEN_DATA_DIR` | 程序目录 `config/` + `data/` | 覆盖 config/data 基础目录 | 不建议设；只在调试或搬移数据时用 |
 | `LUMEN_WEBVIEW_ARGS` | 空 | 追加 WebView2 启动参数，如 CDP 调试端口 | 只在调试时设 |
 | `LUMEN_FFMPEG` | `ffmpeg` | 指定 ffmpeg 可执行文件 | ffmpeg 不在 PATH 时设 |
 

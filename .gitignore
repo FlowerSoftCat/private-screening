@@ -36,3 +36,5 @@ Thumbs.db
 .runtime*/
 /config/
 /data/
+/backup-before-import-*/
+/Private-Screening-backup-*/

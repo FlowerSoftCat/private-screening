@@ -10,7 +10,7 @@ pub mod writes;
 mod win_launch;
 
 use library::Library;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::RwLock;
@@ -180,6 +180,11 @@ async fn reload_library(root: Option<String>, state: State<'_, AppState>) -> Res
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+
+    #[cfg(not(debug_assertions))]
+    if explicit.is_some() {
+        return Err("作品库固定在程序目录，不能切换到其他位置".into());
+    }
 
     let fresh = match &explicit {
         Some(raw) => {
@@ -611,6 +616,222 @@ fn import_config_blocking() -> Result<Option<String>, String> {
     Err("当前平台暂不支持配置导入对话框".into())
 }
 
+/// 作品库备份/恢复：配置 + 身份牌 + 可选媒体。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupReport {
+    path: String,
+    files: u64,
+    bytes: u64,
+    media_included: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    safety_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui_preferences: Option<String>,
+}
+
+#[derive(Default)]
+struct CopyStats {
+    files: u64,
+    bytes: u64,
+}
+
+fn copy_tree(src: &Path, dst: &Path, stats: &mut CopyStats) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        std::fs::create_dir_all(dst).map_err(|e| format!("创建 {} 失败：{e}", dst.display()))?;
+        let rd = std::fs::read_dir(src).map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
+        for entry in rd {
+            let entry = entry.map_err(|e| format!("读取 {} 失败：{e}", src.display()))?;
+            copy_tree(&entry.path(), &dst.join(entry.file_name()), stats)?;
+        }
+    } else if meta.is_file() {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建 {} 失败：{e}", parent.display()))?;
+        }
+        std::fs::copy(src, dst).map_err(|e| format!("复制 {} 失败：{e}", src.display()))?;
+        stats.files += 1;
+        stats.bytes += meta.len();
+    }
+    Ok(())
+}
+
+fn copy_if_exists(src: &Path, dst: &Path, stats: &mut CopyStats) -> Result<(), String> {
+    if src.is_file() {
+        copy_tree(src, dst, stats)?;
+    }
+    Ok(())
+}
+
+fn backup_stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn export_backup_blocking(
+    root: &Path,
+    dest_parent: &Path,
+    include_media: bool,
+    ui_json: Option<&str>,
+) -> Result<BackupReport, String> {
+    if !root.is_dir() {
+        return Err("作品库目录不存在".into());
+    }
+    std::fs::create_dir_all(dest_parent).map_err(|e| format!("创建备份目录失败：{e}"))?;
+    let root_c = std::fs::canonicalize(root).map_err(|e| format!("解析作品库目录失败：{e}"))?;
+    let parent_c = std::fs::canonicalize(dest_parent).map_err(|e| format!("解析备份目录失败：{e}"))?;
+    if parent_c == root_c || parent_c.starts_with(&root_c) {
+        return Err("请选择程序目录之外的保存位置，避免把备份复制进作品库自身".into());
+    }
+    let dest = dest_parent.join(format!("Private-Screening-backup-{}", backup_stamp()));
+    if dest.exists() {
+        return Err(format!("备份目录已存在：{}", dest.display()));
+    }
+    let mut stats = CopyStats::default();
+    let config = dest.join("config");
+    std::fs::create_dir_all(&config).map_err(|e| format!("创建备份配置目录失败：{e}"))?;
+    for name in ["settings.json", "overrides.json", "overrides.json.bak"] {
+        copy_if_exists(&root.join("config").join(name), &config.join(name), &mut stats)?;
+    }
+    if let Some(ui) = ui_json {
+        if !ui.trim().is_empty() && serde_json::from_str::<serde_json::Value>(ui).is_ok() {
+            std::fs::write(config.join("ui-preferences.json"), ui)
+                .map_err(|e| format!("写入界面偏好失败：{e}"))?;
+        }
+    }
+    if root.join("identities").is_dir() {
+        copy_tree(&root.join("identities"), &dest.join("identities"), &mut stats)?;
+    }
+    copy_if_exists(&root.join("server").join("data.json"), &dest.join("server").join("data.json"), &mut stats)?;
+    if include_media && root.join("media").is_dir() {
+        copy_tree(&root.join("media"), &dest.join("media"), &mut stats)?;
+    }
+    let manifest = serde_json::json!({
+        "app": "private-screening",
+        "schema": 1,
+        "version": env!("CARGO_PKG_VERSION"),
+        "createdAt": backup_stamp(),
+        "includesMedia": include_media,
+        "files": stats.files,
+        "bytes": stats.bytes
+    });
+    std::fs::write(dest.join("backup.json"), serde_json::to_string_pretty(&manifest).unwrap_or_default())
+        .map_err(|e| format!("写入备份清单失败：{e}"))?;
+    Ok(BackupReport {
+        path: dest.to_string_lossy().to_string(),
+        files: stats.files,
+        bytes: stats.bytes,
+        media_included: include_media && dest.join("media").is_dir(),
+        safety_path: None,
+        ui_preferences: None,
+    })
+}
+
+fn import_backup_blocking(root: &Path, src: &Path) -> Result<BackupReport, String> {
+    if !src.is_dir() {
+        return Err("请选择备份文件夹".into());
+    }
+    let manifest_path = src.join("backup.json");
+    if !manifest_path.is_file() {
+        return Err("这不是有效的备份：缺少 backup.json".into());
+    }
+    let manifest_text = std::fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("读取 backup.json 失败：{e}"))?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text)
+        .map_err(|e| format!("backup.json 不是有效 JSON：{e}"))?;
+    if manifest.get("app").and_then(|v| v.as_str()) != Some("private-screening") {
+        return Err("backup.json 不是 Private Screening 的备份".into());
+    }
+    let has_payload = src.join("config").is_dir() || src.join("identities").is_dir() || src.join("media").is_dir();
+    if !has_payload {
+        return Err("这不是有效的备份文件夹：缺少 config/、identities/ 或 media/".into());
+    }
+    let stamp = backup_stamp();
+    let safety = root.join(format!("backup-before-import-{stamp}"));
+    std::fs::create_dir_all(&safety).map_err(|e| format!("创建导入前备份失败：{e}"))?;
+    let mut safety_stats = CopyStats::default();
+    if root.join("config").is_dir() {
+        copy_tree(&root.join("config"), &safety.join("config"), &mut safety_stats)?;
+    }
+    if root.join("identities").is_dir() {
+        copy_tree(&root.join("identities"), &safety.join("identities"), &mut safety_stats)?;
+    }
+
+    let mut stats = CopyStats::default();
+    let src_config = src.join("config");
+    let src_settings = src_config.join("settings.json");
+    if src_settings.is_file() {
+        let text = std::fs::read_to_string(&src_settings).map_err(|e| format!("读取备份设置失败：{e}"))?;
+        let mut value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| format!("备份的 settings.json 不是有效 JSON：{e}"))?;
+        let obj = value.as_object_mut().ok_or_else(|| "备份的 settings.json 顶层不是对象".to_string())?;
+        obj.insert("libraryRoot".into(), serde_json::Value::String(root.to_string_lossy().to_string()));
+        let dst = root.join("config").join("settings.json");
+        std::fs::create_dir_all(dst.parent().unwrap_or(root)).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        std::fs::write(&dst, serde_json::to_string_pretty(&value).unwrap_or_default())
+            .map_err(|e| format!("写入设置失败：{e}"))?;
+        stats.files += 1;
+    }
+    for name in ["overrides.json", "overrides.json.bak"] {
+        copy_if_exists(&src_config.join(name), &root.join("config").join(name), &mut stats)?;
+    }
+    let ui = std::fs::read_to_string(src_config.join("ui-preferences.json"))
+        .ok()
+        .filter(|text| serde_json::from_str::<serde_json::Value>(text).is_ok());
+    if src.join("identities").is_dir() {
+        copy_tree(&src.join("identities"), &root.join("identities"), &mut stats)?;
+    }
+    copy_if_exists(&src.join("server").join("data.json"), &root.join("server").join("data.json"), &mut stats)?;
+    // 固定程序目录模式不再使用旧版的 server/config.json（mediaDir 可能指向外部）
+    let _ = std::fs::remove_file(root.join("server").join("config.json"));
+    let media_included = src.join("media").is_dir();
+    if media_included {
+        copy_tree(&src.join("media"), &root.join("media"), &mut stats)?;
+    }
+    Ok(BackupReport {
+        path: src.to_string_lossy().to_string(),
+        files: stats.files,
+        bytes: stats.bytes,
+        media_included,
+        safety_path: Some(safety.to_string_lossy().to_string()),
+        ui_preferences: ui,
+    })
+}
+
+#[tauri::command]
+async fn export_backup(
+    dest_parent: String,
+    include_media: bool,
+    ui_json: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<BackupReport, String> {
+    let root = state.library.read().await.root.clone();
+    if root.is_empty() {
+        return Err("作品库尚未载入".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        export_backup_blocking(Path::new(&root), Path::new(&dest_parent), include_media, ui_json.as_deref())
+    })
+    .await
+    .map_err(|e| format!("备份任务失败：{e}"))?
+}
+
+#[tauri::command]
+async fn import_backup(src: String, state: State<'_, AppState>) -> Result<BackupReport, String> {
+    let root = state.library.read().await.root.clone();
+    if root.is_empty() {
+        return Err("作品库尚未载入".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || import_backup_blocking(Path::new(&root), Path::new(&src)))
+        .await
+        .map_err(|e| format!("导入任务失败：{e}"))?
+}
+
 #[tauri::command]
 async fn pick_browser() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(pick_browser_blocking)
@@ -774,6 +995,8 @@ pub fn run() {
             build_identity_archive,
             import_library_registry,
             import_config,
+            export_backup,
+            import_backup,
             open_url,
             set_client_fullscreen,
             client_fullscreen

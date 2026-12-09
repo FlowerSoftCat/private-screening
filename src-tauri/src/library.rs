@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(debug_assertions)]
 use std::env;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -139,6 +140,7 @@ pub fn validate_root(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(debug_assertions)]
 fn looks_like_root(dir: &Path) -> bool {
     dir.join("server").join("data.json").is_file() || dir.join("media").is_dir()
 }
@@ -162,6 +164,7 @@ pub fn normalize_root(path: &Path) -> PathBuf {
 }
 
 /// 仅做“向上搜索”（不再读环境变量），供 [`resolve_root`] 兜底。
+#[cfg(debug_assertions)]
 fn search_root() -> Option<PathBuf> {
     let mut seeds: Vec<PathBuf> = Vec::new();
     if let Ok(cwd) = env::current_dir() {
@@ -187,47 +190,86 @@ fn search_root() -> Option<PathBuf> {
     None
 }
 
-/// 启动解析顺序：`settings.json` 的 `libraryRoot` → 环境变量 `LUMEN_LIBRARY_ROOT`
-/// → 向上搜索。前一步无效时记录日志并继续下一步（不直接失败）。
+/// 正式版：作品库固定在程序目录，首次运行自动创建 media/ 与 identities/。
+/// 这样安装包 / 绿色版目录本身就是完整作品库，不再从源码树或其他位置索引。
+#[cfg(not(debug_assertions))]
+fn app_root() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位程序路径：{e}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "无法定位程序所在目录".to_string())?;
+    Ok(dir.to_path_buf())
+}
+
+/// 确保程序目录下存在作品库骨架。
+#[cfg(not(debug_assertions))]
+pub fn ensure_library_dirs(root: &Path) -> Result<(), String> {
+    for name in ["media", "identities"] {
+        std::fs::create_dir_all(root.join(name))
+            .map_err(|e| format!("无法在程序目录创建 {name}/：{e}"))?;
+    }
+    Ok(())
+}
+
+/// 启动解析：
+/// - 正式版：固定使用程序目录（exe 同级），并创建 media/ 与 identities/；
+/// - 开发版：settings → LUMEN_LIBRARY_ROOT → 向上搜索，方便调试。
 pub fn resolve_root() -> Result<PathBuf, String> {
-    // 1) 应用内设置（用户显式选择，优先级最高）。
-    let settings = crate::settings::load(&crate::config_dir());
-    if let Some(root) = settings
-        .library_root
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    #[cfg(not(debug_assertions))]
     {
-        let p = normalize_root(&PathBuf::from(root));
-        match validate_root(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) => eprintln!("[lumen] settings.libraryRoot 无效（{e}），继续尝试环境变量 / 搜索"),
+        let root = app_root()?;
+        ensure_library_dirs(&root)?;
+        let want = root.to_string_lossy().to_string();
+        let config = crate::config_dir();
+        let mut sv = crate::settings::load(&config);
+        if sv.library_root.as_deref() != Some(want.as_str()) {
+            sv.library_root = Some(want);
+            let _ = crate::settings::save(&config, &sv);
         }
+        return Ok(root);
     }
 
-    // 2) 环境变量。
-    if let Ok(v) = env::var("LUMEN_LIBRARY_ROOT") {
-        if !v.trim().is_empty() {
-            let p = normalize_root(&PathBuf::from(&v));
-            if validate_root(&p).is_ok() {
-                return Ok(p);
+    #[cfg(debug_assertions)]
+    {
+        // 1) 应用内设置（用户显式选择，优先级最高）。
+        let settings = crate::settings::load(&crate::config_dir());
+        if let Some(root) = settings
+            .library_root
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let p = normalize_root(&PathBuf::from(root));
+            match validate_root(&p) {
+                Ok(()) => return Ok(p),
+                Err(e) => eprintln!("[lumen] settings.libraryRoot 无效（{e}），继续尝试环境变量 / 搜索"),
             }
-            eprintln!(
-                "[lumen] LUMEN_LIBRARY_ROOT 无效：{}（目录不存在或没有 server/、媒体目录）",
-                p.display()
-            );
         }
-    }
 
-    // 3) 向上搜索。
-    if let Some(p) = search_root() {
-        return Ok(p);
-    }
+        // 2) 环境变量。
+        if let Ok(v) = env::var("LUMEN_LIBRARY_ROOT") {
+            if !v.trim().is_empty() {
+                let p = normalize_root(&PathBuf::from(&v));
+                if validate_root(&p).is_ok() {
+                    return Ok(p);
+                }
+                eprintln!(
+                    "[lumen] LUMEN_LIBRARY_ROOT 无效：{}（目录不存在或没有 server/、媒体目录）",
+                    p.display()
+                );
+            }
+        }
 
-    Err(
-        "未找到数据目录：请在偏好设置中选择作品库目录，或设置 LUMEN_LIBRARY_ROOT 指向包含 server/ 或 media/ 的项目根目录"
-            .into(),
-    )
+        // 3) 向上搜索。
+        if let Some(p) = search_root() {
+            return Ok(p);
+        }
+
+        Err(
+            "未找到数据目录：请在偏好设置中选择作品库目录，或设置 LUMEN_LIBRARY_ROOT 指向包含 server/ 或 media/ 的项目根目录"
+                .into(),
+        )
+    }
 }
 
 #[derive(Deserialize)]

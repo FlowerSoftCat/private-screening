@@ -18,7 +18,7 @@ import AboutView from "./views/AboutView.vue";
 import MessageBar from "./components/ui/MessageBar.vue";
 import ShortcutSheet from "./components/ShortcutSheet.vue";
 import {
-  accentTheme, back, boardId, boot, canBack, chooseLibraryRoot, closeDetail,
+  accentTheme, back, boardId, boot, canBack, closeDetail,
   closeManage, closeSettings, closeShortcuts, closeWorkManage, detailOpen, fatalError, keyCaptureActive, library, loading,
   manageOpen, matchesKey, openShortcuts, player, query, searching, settingsOpen, shortcutsOpen, ui, view, bootMs, workManage
 } from "./lib/store";
@@ -115,7 +115,6 @@ onBeforeUnmount(() => {
             <p>{{ fatalError }}</p>
             <div class="boot-actions">
               <button class="btn btn-primary" @click="boot()">重试</button>
-              <button class="btn btn-ghost" @click="chooseLibraryRoot()">选择作品库目录</button>
             </div>
           </div>
           <template v-else>
