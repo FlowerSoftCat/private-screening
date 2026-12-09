@@ -177,6 +177,8 @@ Private Screening/
 
 导入时自动识别：可以直接选备份文件夹，也可以选包含备份的上级文件夹；也识别旧作品库根（`media/` + `identities/` 或 `server/data.json`）。备份里的 `backup.json` 有则校验，没有也能按目录结构导入。
 
+> 旧版导出的单个 JSON 只包含界面偏好与 registry（板块/作者登记），不包含 `media/`、`author.json`、`work.json`。设置页保留“导入旧版 JSON”作为兼容入口，完整恢复请使用文件夹备份。
+
 ## 构建与发布
 
 ~~~powershell

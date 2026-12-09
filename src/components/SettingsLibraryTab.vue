@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from "vue";
 import { Download, FolderOpen, HardDrive, Upload } from "lucide-vue-next";
 import { library, refreshLibrary, stats, toast, ui } from "../lib/store";
 import { formatBytes } from "../lib/format";
-import { exportBackup as exportBackupApi, importBackup as importBackupApi } from "../lib/api";
+import { exportBackup as exportBackupApi, importBackup as importBackupApi, importConfig, importLibraryRegistry } from "../lib/api";
 import { pickFolder } from "../lib/folderPicker";
 import { manage } from "../lib/manage";
 
@@ -45,6 +45,7 @@ async function importBackup() {
     const report = await importBackupApi(dir);
     if (report.uiPreferences) localStorage.setItem("lumen.ui.v1", report.uiPreferences);
     backupMsg.value = `已从 ${report.path} 导入 ${report.files} 个文件；导入前备份：${report.safetyPath ?? "无"}`;
+    await refreshLibrary();
     toast("备份已导入，正在刷新…", "ok");
     window.setTimeout(() => window.location.reload(), 650);
   } catch (e) {
@@ -53,6 +54,27 @@ async function importBackup() {
     backupBusy.value = false;
   }
 }
+async function importLegacyJson() {
+  try {
+    const text = await importConfig();
+    if (!text) return;
+    const data = JSON.parse(text);
+    if (!data || (data.app !== "private-screening" && data.app !== "lumen-desktop") || typeof data.ui !== "object") {
+      throw new Error("不是有效的旧版配置文件");
+    }
+    if (!window.confirm("旧版 JSON 只包含界面偏好与板块/作者登记表，不包含 media/、author.json、work.json。\n\n要恢复完整作品库，请使用上面的文件夹备份。继续只导入旧 JSON？")) return;
+    localStorage.setItem("lumen.ui.v1", JSON.stringify(data.ui));
+    if (data.registry && typeof data.registry === "object") {
+      await importLibraryRegistry(JSON.stringify(data.registry));
+    }
+    await refreshLibrary();
+    toast("旧版配置已导入，正在刷新…", "ok");
+    window.setTimeout(() => window.location.reload(), 650);
+  } catch (e) {
+    toast(errText(e), "error");
+  }
+}
+
 async function refreshBackend() {
   backendBusy.value = true;
   try { backend.value = await manage.backendStatus(); }
@@ -108,7 +130,9 @@ function errText(e: unknown): string {
       <button class="btn btn-ghost btn-sm" :disabled="backupBusy" @click="exportBackup(false)"><Download :size="13" />导出配置备份</button>
       <button class="btn btn-ghost btn-sm" :disabled="backupBusy" @click="exportBackup(true)"><Download :size="13" />导出完整备份（含媒体）</button>
       <button class="btn btn-ghost btn-sm" :disabled="backupBusy" @click="importBackup"><Upload :size="13" />导入备份</button>
+      <button class="btn btn-ghost btn-sm" :disabled="backupBusy" @click="importLegacyJson">导入旧版 JSON</button>
     </div>
+    <p class="settings-hint">旧版 JSON 只含界面偏好与板块/作者登记表，不含媒体、author.json、work.json；完整恢复请用文件夹备份。</p>
     <p v-if="backupMsg" class="settings-hint">{{ backupMsg }}</p>
   </section>
 

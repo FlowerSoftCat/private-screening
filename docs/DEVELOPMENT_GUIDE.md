@@ -553,6 +553,8 @@ Private Screening/
 
 备份不会包含 `data/`（缩略图/WebView2 缓存）和 `server/dup-cache.json`，这些可重新生成。
 
+旧版导出的单个 JSON 只含界面偏好与 `registry`，不含 `media/`、`author.json`、`work.json`；设置页保留“导入旧版 JSON”兼容入口，它只会写 `identities/registry.json` 并恢复界面偏好，完整恢复必须用文件夹备份。
+
 ## 8. 运行链路
 
 一次正常启动的流程：
