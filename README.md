@@ -105,7 +105,7 @@ npm run desktop:dev
 ### 第一次打开
 
 启动后如果提示「未找到数据目录」，在 **偏好设置 → 作品库** 里选择作品库根目录。
-路径会保存到 exe 同目录的 .runtime/settings.json，下次直接打开。
+路径会保存到 exe 同目录的 config/settings.json，下次直接打开。
 
 ## 架构
 
@@ -115,12 +115,12 @@ flowchart LR
   A -->|本地 HTTP| C["axum · 127.0.0.1"]
   B --> C
   C --> D[("作品库<br/>media / identities / server")]
-  C --> E[(".runtime<br/>缩略图 / 设置 / WebView2")]
+  C --> E[("config/ 设置<br/>data/ 缩略图 / WebView2")]
 ~~~
 
 - 前端不直接读写磁盘，所有写操作通过 Tauri invoke 进入 Rust；
 - 本地 HTTP 服务只绑定 127.0.0.1，负责静态页、媒体 Range 与缩略图；
-- 作品库与运行缓存分离，删除 .runtime 不会影响媒体。
+- 作品库与运行缓存分离，删除 config/ 或 data/ 不会影响媒体。
 
 ## 项目结构
 
@@ -157,6 +157,25 @@ library-root/
 - server/data.json 缺失时按空库处理；
 - 至少存在 media/ 或 server/ 之一，目录才会被识别为作品库；
 - 媒体与身份牌是用户数据，永远不要提交到仓库。
+
+## 运行目录（正式版）
+
+~~~
+Private Screening/
+├─ private-screening.exe
+├─ WebView2Loader.dll
+├─ config/
+│  ├─ settings.json
+│  └─ overrides.json
+└─ data/
+   ├─ thumb-cache/
+   └─ webview2/
+~~~
+
+- config/ 保存界面设置与覆盖层；
+- data/ 保存缩略图缓存与 WebView2 用户数据；
+- 旧版的 .runtime/ 会在首次启动时自动迁移；
+- 开发模式仍使用项目内 .runtime/，不污染源码目录。
 
 ## 构建与发布
 
@@ -195,7 +214,7 @@ npm run desktop:build
 | 变量 | 作用 |
 | --- | --- |
 | LUMEN_LIBRARY_ROOT | 作品库根目录（低于应用内设置） |
-| LUMEN_DATA_DIR | 运行数据目录，默认 exe 同目录 .runtime/ |
+| LUMEN_DATA_DIR | 覆盖运行数据根目录；默认使用 exe 同目录的 config/ 与 data/ |
 | LUMEN_FFMPEG | ffmpeg 可执行文件路径 |
 | LUMEN_WEBVIEW_ARGS | 额外 WebView2 参数，例如远程调试端口 |
 
@@ -210,7 +229,7 @@ npm run build       # 前端产物
 ~~~
 
 - 提交前至少跑 typecheck 与 test；
-- 不提交 media/、identities/、.runtime/、node_modules/、target/；
+- 不提交 media/、identities/、config/、data/、.runtime/、node_modules/、target/；
 - 修改 Rust 写接口时，同时检查 admin / writes / server 三处的副作用。
 
 ## 路线图

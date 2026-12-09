@@ -88,16 +88,19 @@ if ($Dev) {
 }
 
 $ResolvedLibraryRoot = if ($HasExplicitRoot) { (Resolve-Path -LiteralPath $LibraryRoot).Path } else { $null }
-$RuntimeDir = if ([string]::IsNullOrWhiteSpace($DataDir)) {
-    Join-Path $ProjectRoot ".runtime"
+$HasExplicitData = -not [string]::IsNullOrWhiteSpace($DataDir)
+$RuntimeDir = if (-not $HasExplicitData) {
+    $null
 } elseif ([IO.Path]::IsPathRooted($DataDir)) {
     [IO.Path]::GetFullPath($DataDir)
 } else {
     [IO.Path]::GetFullPath((Join-Path $ProjectRoot $DataDir))
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $RuntimeDir "webview2") | Out-Null
-New-Item -ItemType Directory -Force -Path (Join-Path $RuntimeDir "thumb-cache") | Out-Null
+if ($RuntimeDir) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $RuntimeDir "webview2") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $RuntimeDir "thumb-cache") | Out-Null
+}
 
 $EffectiveWebViewArgs = $WebViewArgs.Trim()
 if ($DebugPort -gt 0) {
@@ -123,7 +126,7 @@ if ($Dev) {
     Write-Host "[private-screening] executable   : $ExePath"
 }
 Write-Host "[private-screening] library root : $(if ($HasExplicitRoot) { $ResolvedLibraryRoot } else { '(unset - choose it inside the app, or pass -LibraryRoot)' })"
-Write-Host "[private-screening] runtime dir  : $RuntimeDir"
+Write-Host "[private-screening] runtime dir  : $(if ($RuntimeDir) { $RuntimeDir } else { 'auto (config/ + data/ next to exe)' })"
 Write-Host "[private-screening] ffmpeg       : $(if ($Ffmpeg) { $Ffmpeg } else { 'not found (video thumbnails will fall back)' })"
 if ($EffectiveWebViewArgs) {
     Write-Host "[private-screening] webview args : $EffectiveWebViewArgs"
@@ -155,7 +158,7 @@ try {
     if ($HasExplicitRoot) {
         $env:LUMEN_LIBRARY_ROOT = $ResolvedLibraryRoot
     }
-    $env:LUMEN_DATA_DIR = $RuntimeDir
+    if ($HasExplicitData) { $env:LUMEN_DATA_DIR = $RuntimeDir } else { Remove-Item Env:LUMEN_DATA_DIR -ErrorAction SilentlyContinue }
     if ([string]::IsNullOrWhiteSpace($EffectiveWebViewArgs)) {
         [Environment]::SetEnvironmentVariable("LUMEN_WEBVIEW_ARGS", $null, "Process")
     } else {

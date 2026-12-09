@@ -191,7 +191,7 @@ fn search_root() -> Option<PathBuf> {
 /// → 向上搜索。前一步无效时记录日志并继续下一步（不直接失败）。
 pub fn resolve_root() -> Result<PathBuf, String> {
     // 1) 应用内设置（用户显式选择，优先级最高）。
-    let settings = crate::settings::load(&crate::runtime_dir());
+    let settings = crate::settings::load(&crate::config_dir());
     if let Some(root) = settings
         .library_root
         .as_deref()
@@ -728,7 +728,7 @@ pub fn load_at(root: &Path) -> Library {
     };
 
     // 本地覆盖层：只读合并，绝不改动共享库文件。缺失 / 损坏都按空覆盖层处理。
-    let overrides = crate::overlay::load(&crate::runtime_dir());
+    let overrides = crate::overlay::load(&crate::config_dir());
     crate::overlay::apply(&mut lib, &overrides);
     lib
 }

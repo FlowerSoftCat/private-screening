@@ -92,7 +92,8 @@ async function saveRoot() {
   rootSaving.value = true;
   rootStatus.value = { kind: "", text: "" };
   try {
-    await applyLibraryRoot(value);
+    const applied = await applyLibraryRoot(value);
+    if (!applied) { rootStatus.value = { kind: "", text: "" }; return; }
     rootStatus.value = { kind: "ok", text: "已保存并重新载入" };
     toast("作品库位置已保存并重新载入", "ok");
   } catch (e) {
@@ -116,7 +117,7 @@ async function saveRoot() {
       <button type="button" class="btn btn-primary btn-sm" :disabled="rootSaving" @click="saveRoot">{{ rootSaving ? '正在载入…' : '保存并重新载入' }}</button>
       <span v-if="rootStatus.text" class="lib-root-msg" :class="'is-' + rootStatus.kind">{{ rootStatus.text }}</span>
     </div>
-    <p class="settings-hint">可填写作品库根目录，也可直接选择其中的 media 目录；只保存在本机运行目录（settings.json），不会写入作品库 data.json。</p>
+    <p class="settings-hint">请选择作品库根目录（media 的上一级）。如果直接选择 media，应用会改用父目录，并一并读取父目录下 identities/ 与 server/ 中的板块、作者与归属配置；运行设置保存在本机 config/settings.json，不会写入作品库 data.json。</p>
     <button class="btn btn-ghost btn-sm lib-refresh" @click="refreshLibrary()">刷新作品库</button>
   </section>
   <section class="settings-block">

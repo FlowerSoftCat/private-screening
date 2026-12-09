@@ -135,14 +135,26 @@ library-root/
 
 - server/data.json 缺失是允许的，会按空库处理；
 - 至少要存在 media/ 或 server/ 之一，目录才会被识别为作品库；
-- 首次启动可在「偏好设置 → 作品库」里选择根目录，路径写入 .runtime/settings.json。
+- 首次启动可在「偏好设置 → 作品库」里选择根目录，路径写入 exe 同目录的 config/settings.json。
+
+## 3.1 运行目录（正式版）
+
+~~~
+Private Screening/
+├─ private-screening.exe
+├─ WebView2Loader.dll
+├─ config/            settings.json / overrides.json
+└─ data/              thumb-cache / webview2
+~~~
+
+旧版 .runtime/ 首次启动会自动迁移到 config/ 与 data/；开发模式仍使用项目内 .runtime/。
 
 ## 4. 环境变量
 
 | 变量 | 作用 |
 |---|---|
 | LUMEN_LIBRARY_ROOT | 作品库根目录（低于应用内设置） |
-| LUMEN_DATA_DIR | 运行数据目录，默认 exe 同目录 .runtime/ |
+| LUMEN_DATA_DIR | 覆盖运行数据根目录；默认使用 exe 同目录的 config/ 与 data/ |
 | LUMEN_FFMPEG | ffmpeg 可执行文件路径 |
 | LUMEN_WEBVIEW_ARGS | 传给 WebView2 的额外参数，例如 --remote-debugging-port=9222 |
 

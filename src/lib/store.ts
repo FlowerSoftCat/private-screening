@@ -476,7 +476,19 @@ export async function boot() {
  * 应用新的作品库根目录：Rust 侧校验 + 载入成功后才持久化到 settings.json。
  * 失败会抛出具体原因，调用方负责展示；当前有效库与设置都不会被破坏。
  */
-export async function applyLibraryRoot(root: string): Promise<void> {
+export async function applyLibraryRoot(root: string): Promise<boolean> {
+  const normalized = root.replace(/[\\/]+$/, "");
+  if (/[\\/]media$/i.test(normalized)) {
+    const parent = normalized.replace(/[\\/]media$/i, "");
+    const proceed = window.confirm(
+      "你选择的是 media 子目录。\n\n" +
+      "Private Screening 需要作品库根目录来读取 identities/ 与 server/ 中的板块、作者、归属配置。" +
+      "继续会把作品库根目录自动提升为：\n\n" + parent + "\n\n" +
+      "这会一并加载该目录下已有的配置。\n\n" +
+      "选择“确定”使用父目录；选择“取消”重新选择作品库根目录。"
+    );
+    if (!proceed) return false;
+  }
   await reloadLibrary(root);
   const lib = await loadLibrary();
   library.value = lib;
@@ -486,6 +498,7 @@ export async function applyLibraryRoot(root: string): Promise<void> {
     const first = lib.works[0];
     if (first) selectedId.value = first.id;
   }
+  return true;
 }
 
 /** 打开目录选择器并应用所选作品库；用户取消或失败返回 false。 */
@@ -493,7 +506,8 @@ export async function chooseLibraryRoot(): Promise<boolean> {
   try {
     const dir = await pickDirectory();
     if (!dir) return false;
-    await applyLibraryRoot(dir);
+    const applied = await applyLibraryRoot(dir);
+    if (!applied) return false;
     toast("作品库已切换并重新载入", "ok");
     return true;
   } catch (e) {

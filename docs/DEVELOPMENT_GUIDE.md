@@ -8,6 +8,8 @@
 - 运行、构建、调试、清理分别依赖什么。
 - 哪些东西是源码，哪些是可再生成产物，哪些绝对不能乱删。
 
+> **0.6.0 起的运行目录**：正式版把运行数据拆成 exe 同目录的 `config/`（settings.json / overrides.json）与 `data/`（thumb-cache / webview2）；旧版 `.runtime/` 会在首次启动时自动迁移。开发模式仍使用项目内 `.runtime/`。本文后续出现 `.runtime/` 的段落，如无特别说明，指的是开发模式或旧版布局。
+
 ## 1. 先建立整体印象
 
 可以把 Private Screening 理解成三层：

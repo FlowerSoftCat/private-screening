@@ -34,3 +34,5 @@ Thumbs.db
 # 临时媒体 / 运行目录变体
 /*.mp4
 .runtime*/
+/config/
+/data/

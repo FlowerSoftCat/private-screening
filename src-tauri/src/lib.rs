@@ -21,6 +21,7 @@ pub struct AppState {
     pub thumb_dir: PathBuf,
 }
 
+#[cfg(debug_assertions)]
 fn project_root() -> Option<PathBuf> {
     let mut seeds = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -46,27 +47,101 @@ fn project_root() -> Option<PathBuf> {
     None
 }
 
-fn default_runtime_dir() -> PathBuf {
+fn env_data_dir() -> Option<PathBuf> {
+    std::env::var("LUMEN_DATA_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+}
+
+/// 安装 / 便携版的基础目录：exe 所在目录；开发模式仍使用项目内 .runtime。
+fn app_base_dir() -> PathBuf {
+    if let Some(p) = env_data_dir() {
+        return p;
+    }
+    #[cfg(debug_assertions)]
     if let Some(root) = project_root() {
         return root.join(".runtime");
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            return dir.join(".runtime");
+            return dir.to_path_buf();
         }
     }
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".runtime")
 }
 
-/// 本项目运行数据目录：`LUMEN_DATA_DIR` 优先，否则默认项目内 `.runtime/`。
-/// settings.json、overrides.json、缩略图缓存都落在这里，与共享作品库隔离。
-pub fn runtime_dir() -> PathBuf {
-    std::env::var("LUMEN_DATA_DIR")
-        .ok()
-        .map(PathBuf::from)
-        .unwrap_or_else(default_runtime_dir)
+/// 配置目录：settings.json / overrides.json。
+/// 正式版为 <exe>/config；开发模式仍是项目内 .runtime/；LUMEN_DATA_DIR 覆盖时直接使用该目录。
+pub fn config_dir() -> PathBuf {
+    if env_data_dir().is_some() {
+        return app_base_dir();
+    }
+    #[cfg(debug_assertions)]
+    if let Some(root) = project_root() {
+        return root.join(".runtime");
+    }
+    app_base_dir().join("config")
+}
+
+/// 数据目录：thumb-cache / webview2。
+/// 正式版为 <exe>/data；开发模式仍是项目内 .runtime/；LUMEN_DATA_DIR 覆盖时直接使用该目录。
+pub fn data_dir() -> PathBuf {
+    if env_data_dir().is_some() {
+        return app_base_dir();
+    }
+    #[cfg(debug_assertions)]
+    if let Some(root) = project_root() {
+        return root.join(".runtime");
+    }
+    app_base_dir().join("data")
+}
+
+#[cfg(not(debug_assertions))]
+fn move_if_missing(src: &PathBuf, dst: &PathBuf, is_dir: bool) -> bool {
+    if !src.exists() || dst.exists() {
+        return false;
+    }
+    if std::fs::rename(src, dst).is_ok() {
+        return true;
+    }
+    if !is_dir {
+        return std::fs::copy(src, dst).map(|_| true).unwrap_or(false);
+    }
+    false
+}
+
+/// 正式版首次启动：把旧版 .runtime 迁移到 config/ 与 data/，并保留旧数据。
+/// 开发模式仍然使用 .runtime，避免打断现有开发会话。
+fn ensure_layout() {
+    #[cfg(not(debug_assertions))]
+    {
+        if env_data_dir().is_some() {
+            return;
+        }
+        let base = app_base_dir();
+        let legacy = base.join(".runtime");
+        if !legacy.is_dir() {
+            return;
+        }
+        let config = base.join("config");
+        let data = base.join("data");
+        let _ = std::fs::create_dir_all(&config);
+        let _ = std::fs::create_dir_all(&data);
+        for name in ["settings.json", "overrides.json", "overrides.json.bak"] {
+            move_if_missing(&legacy.join(name), &config.join(name), false);
+        }
+        for name in ["thumb-cache", "webview2"] {
+            move_if_missing(&legacy.join(name), &data.join(name), true);
+        }
+        let empty = std::fs::read_dir(&legacy)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(false);
+        if empty {
+            let _ = std::fs::remove_dir(&legacy);
+        }
+    }
 }
 
 #[tauri::command]
@@ -122,10 +197,10 @@ async fn reload_library(root: Option<String>, state: State<'_, AppState>) -> Res
     }
 
     if explicit.is_some() {
-        let runtime = runtime_dir();
-        let mut sv = settings::load(&runtime);
+        let config = config_dir();
+        let mut sv = settings::load(&config);
         sv.library_root = Some(fresh.root.clone());
-        settings::save(&runtime, &sv)?;
+        settings::save(&config, &sv)?;
     }
 
     let generated = fresh.generated_at;
@@ -135,12 +210,12 @@ async fn reload_library(root: Option<String>, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 fn get_settings() -> settings::Settings {
-    settings::load(&runtime_dir())
+    settings::load(&config_dir())
 }
 
 #[tauri::command]
 fn get_overrides() -> overlay::Overrides {
-    overlay::load(&runtime_dir())
+    overlay::load(&config_dir())
 }
 
 /// 保存覆盖层并即时重算合并结果。覆盖层保存失败会返回错误；作品库重算失败时
@@ -150,8 +225,8 @@ async fn save_overrides(
     overrides: overlay::Overrides,
     state: State<'_, AppState>,
 ) -> Result<u64, String> {
-    let runtime = runtime_dir();
-    overlay::save(&runtime, &overrides)?;
+    let config = config_dir();
+    overlay::save(&config, &overrides)?;
     let fresh = library::load();
     let generated = fresh.generated_at;
     if fresh.error.is_none() {
@@ -631,6 +706,7 @@ async fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), Str
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    ensure_layout();
     tauri::Builder::default()
         .setup(|app| {
             let mut wb = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -640,18 +716,24 @@ pub fn run() {
                 .center()
                 .decorations(false)
                 .shadow(true);
-            let runtime_dir = runtime_dir();
-            let webview_dir = runtime_dir.join("webview2");
-            if let Err(e) = std::fs::create_dir_all(&webview_dir) {
-                eprintln!("[lumen] runtime dir error: {e}");
+            let config = config_dir();
+            if let Err(e) = std::fs::create_dir_all(&config) {
+                eprintln!("[lumen] config dir error: {e}");
                 return Err(e.into());
             }
-            let thumb_cache = runtime_dir.join("thumb-cache");
+            let data = data_dir();
+            let webview_dir = data.join("webview2");
+            if let Err(e) = std::fs::create_dir_all(&webview_dir) {
+                eprintln!("[lumen] data dir error: {e}");
+                return Err(e.into());
+            }
+            let thumb_cache = data.join("thumb-cache");
             if let Err(e) = std::fs::create_dir_all(&thumb_cache) {
                 eprintln!("[lumen] thumb cache dir error: {e}");
                 return Err(e.into());
             }
-            eprintln!("[lumen] runtime dir: {}", runtime_dir.display());
+            eprintln!("[lumen] config dir: {}", config.display());
+            eprintln!("[lumen] data dir: {}", data.display());
             wb = wb.data_directory(webview_dir);
             if let Ok(args) = std::env::var("LUMEN_WEBVIEW_ARGS") {
                 wb = wb.additional_browser_args(&args);
