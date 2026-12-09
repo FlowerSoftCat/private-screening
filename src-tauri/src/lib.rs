@@ -1,0 +1,701 @@
+mod admin;
+mod library;
+mod overlay;
+mod plan;
+mod server;
+mod settings;
+mod url;
+pub mod writes;
+#[cfg(target_os = "windows")]
+mod win_launch;
+
+use library::Library;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tokio::sync::RwLock;
+
+pub struct AppState {
+    pub library: Arc<RwLock<Library>>,
+    pub port: u16,
+    pub thumb_dir: PathBuf,
+}
+
+fn project_root() -> Option<PathBuf> {
+    let mut seeds = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            seeds.push(dir.to_path_buf());
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        seeds.push(cwd);
+    }
+    for seed in seeds {
+        let mut current = Some(seed.as_path());
+        for _ in 0..6 {
+            let Some(dir) = current else { break };
+            if dir.join("package.json").is_file()
+                && dir.join("src-tauri").join("Cargo.toml").is_file()
+            {
+                return Some(dir.to_path_buf());
+            }
+            current = dir.parent();
+        }
+    }
+    None
+}
+
+fn default_runtime_dir() -> PathBuf {
+    if let Some(root) = project_root() {
+        return root.join(".runtime");
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join(".runtime");
+        }
+    }
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join(".runtime")
+}
+
+/// 本项目运行数据目录：`LUMEN_DATA_DIR` 优先，否则默认项目内 `.runtime/`。
+/// settings.json、overrides.json、缩略图缓存都落在这里，与共享作品库隔离。
+pub fn runtime_dir() -> PathBuf {
+    std::env::var("LUMEN_DATA_DIR")
+        .ok()
+        .map(PathBuf::from)
+        .unwrap_or_else(default_runtime_dir)
+}
+
+#[tauri::command]
+fn api_port(state: State<'_, AppState>) -> u16 {
+    state.port
+}
+
+/// 重新载入作品库。`root` 为 `Some` 时表示“保存并切换”：先校验、载入成功后才
+/// 写入 settings.json 并替换共享状态；失败时保留旧库、旧设置，返回可读错误。
+/// 客户端全屏（隐藏任务栏）。走 Rust 侧窗口 API，避免前端缺少 capability 权限。
+/// 优先使用 PowerShell 7 的现代 Windows 文件对话框；没有时回退系统 PowerShell。
+fn shell_exe() -> String {
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let p = format!(r"{local}\Microsoft\WindowsApps\pwsh.exe");
+        if std::path::Path::new(&p).is_file() { return p; }
+    }
+    let p = r"C:\Program Files\PowerShell\7\pwsh.exe".to_string();
+    if std::path::Path::new(&p).is_file() { return p; }
+    "powershell.exe".to_string()
+}
+
+#[tauri::command]
+async fn set_client_fullscreen(window: tauri::Window, on: bool) -> Result<(), String> {
+    window.set_fullscreen(on).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn client_fullscreen(window: tauri::Window) -> Result<bool, String> {
+    window.is_fullscreen().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn reload_library(root: Option<String>, state: State<'_, AppState>) -> Result<u64, String> {
+    let explicit = root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let fresh = match &explicit {
+        Some(raw) => {
+            let p = std::path::absolute(PathBuf::from(raw))
+                .unwrap_or_else(|_| PathBuf::from(raw));
+            let p = library::normalize_root(&p);
+            // 校验失败直接返回明确原因（缺哪个文件），不碰旧库。
+            library::validate_root(&p)?;
+            library::load_at(&p)
+        }
+        None => library::load(),
+    };
+    if let Some(err) = &fresh.error {
+        return Err(err.clone());
+    }
+
+    if explicit.is_some() {
+        let runtime = runtime_dir();
+        let mut sv = settings::load(&runtime);
+        sv.library_root = Some(fresh.root.clone());
+        settings::save(&runtime, &sv)?;
+    }
+
+    let generated = fresh.generated_at;
+    *state.library.write().await = fresh;
+    Ok(generated)
+}
+
+#[tauri::command]
+fn get_settings() -> settings::Settings {
+    settings::load(&runtime_dir())
+}
+
+#[tauri::command]
+fn get_overrides() -> overlay::Overrides {
+    overlay::load(&runtime_dir())
+}
+
+/// 保存覆盖层并即时重算合并结果。覆盖层保存失败会返回错误；作品库重算失败时
+/// 保留旧库（覆盖层已落盘，下次载入会重新合并）。
+#[tauri::command]
+async fn save_overrides(
+    overrides: overlay::Overrides,
+    state: State<'_, AppState>,
+) -> Result<u64, String> {
+    let runtime = runtime_dir();
+    overlay::save(&runtime, &overrides)?;
+    let fresh = library::load();
+    let generated = fresh.generated_at;
+    if fresh.error.is_none() {
+        *state.library.write().await = fresh;
+    } else {
+        eprintln!(
+            "[lumen] 覆盖层已保存，但作品库重新合并失败：{:?}",
+            fresh.error
+        );
+    }
+    Ok(generated)
+}
+
+/// 打开系统目录选择器；用户取消时返回 `null`。
+/// 为导入预览/去重面板生成源文件缩略图（只读源目录，落到本机缓存）。
+#[tauri::command]
+async fn thumb_file(path: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let abs = PathBuf::from(&path);
+    if !abs.is_file() { return Ok(None); }
+    let key = {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let md = std::fs::metadata(&abs).map_err(|e| e.to_string())?;
+        let mut h = DefaultHasher::new();
+        abs.to_string_lossy().hash(&mut h);
+        md.len().hash(&mut h);
+        md.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(&mut h);
+        format!("src-{:x}", h.finish())
+    };
+    let out = state.thumb_dir.join(format!("{key}.webp"));
+    if !out.is_file() {
+        if is_audio_path(&abs) { return Ok(None); }
+        std::fs::create_dir_all(&state.thumb_dir).map_err(|e| e.to_string())?;
+        let part = state.thumb_dir.join(format!("{key}.part"));
+        let ffmpeg = std::env::var("LUMEN_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let mut cmd = std::process::Command::new(&ffmpeg);
+        if is_video_path(&abs) { cmd.args(["-ss", "0"]); }
+        cmd.args(["-i"]).arg(&abs).args([
+            "-frames:v","1","-vf","scale=640:1138:force_original_aspect_ratio=decrease:force_divisible_by=2",
+            "-c:v","libwebp","-q:v","78","-f","webp","-y",
+        ]).arg(&part);
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+        if ok && part.is_file() {
+            let _ = std::fs::rename(&part, &out);
+        } else {
+            let _ = std::fs::remove_file(&part);
+            return Ok(None);
+        }
+    }
+    // 直接回传 base64 data URL：不受 asset 协议 / CSP 限制，img 直接可用。
+    let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+    Ok(Some(format!("data:image/webp;base64,{}", base64_encode(&bytes))))
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn is_audio_path(p: &std::path::Path) -> bool {
+    matches!(p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("mp3"|"m4a"|"aac"|"wav"|"flac"|"ogg"))
+}
+fn is_video_path(p: &std::path::Path) -> bool {
+    matches!(p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("mp4"|"mov"|"m4v"|"webm"|"mkv"|"avi"))
+}
+
+#[tauri::command]
+fn list_directory(path: Option<String>) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
+    let downloads = PathBuf::from(&home).join("Downloads");
+    let fallback = if downloads.is_dir() { downloads.to_string_lossy().to_string() } else { home };
+    let raw = path.filter(|p| !p.trim().is_empty()).unwrap_or(fallback);
+    let dir = std::fs::canonicalize(&raw).unwrap_or_else(|_| PathBuf::from(&raw));
+    if !dir.is_dir() { return Err(format!("目录不存在：{}", dir.display())); }
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let rd = std::fs::read_dir(&dir).map_err(|e| format!("读取目录失败：{e}"))?;
+    for entry in rd.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') { continue; }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let p = entry.path().to_string_lossy().to_string();
+        if is_dir { dirs.push(json!({ "name": name, "path": p })); }
+        else if files.len() < 200 { files.push(name); }
+    }
+    dirs.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
+    files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    let parent = dir.parent().map(|p| p.to_string_lossy().to_string());
+    let mut roots = Vec::new();
+    for letter in b'C'..=b'Z' {
+        let p = format!("{}:\\", letter as char);
+        if std::path::Path::new(&p).is_dir() { roots.push(p); }
+    }
+    let clean = |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    Ok(json!({ "path": clean(&dir), "parent": parent.map(|p| p.trim_start_matches(r"\\?\").to_string()), "dirs": dirs, "files": files, "roots": roots }))
+}
+
+#[tauri::command]
+async fn pick_directory(title: Option<String>) -> Result<Option<String>, String> {
+    let title = title.unwrap_or_else(|| "选择作品库目录".to_string());
+    tauri::async_runtime::spawn_blocking(move || pick_directory_blocking(&title))
+        .await
+        .map_err(|e| format!("目录选择任务失败：{e}"))?
+}
+
+#[cfg(target_os = "windows")]
+fn pick_directory_blocking(title: &str) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const PICKER: &str = r##"Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+[ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
+public class FileOpenDialog { }
+
+[ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IShellItem {
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem ppsi);
+    void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+    void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+    void Compare(IShellItem psi, uint hint, out int piOrder);
+}
+
+[ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+    void SetFileTypeIndex(uint iFileType);
+    void GetFileTypeIndex(out uint piFileType);
+    void Advise(IntPtr pfde, out uint pdwCookie);
+    void Unadvise(uint dwCookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint pfos);
+    void SetDefaultFolder(IShellItem psi);
+    void SetFolder(IShellItem psi);
+    void GetFolder(out IShellItem ppsi);
+    void GetCurrentSelection(out IShellItem ppsi);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+    void GetResult(out IShellItem ppsi);
+    void AddPlace(IShellItem psi, int fdap);
+    void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+    void Close(int hr);
+    void SetClientGuid(ref Guid guid);
+    void ClearClientData();
+    void SetFilter(IntPtr pFilter);
+}
+
+[ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IFileOpenDialog : IFileDialog {
+    void GetResults(out IntPtr ppenum);
+    void GetSelectedItems(out IntPtr ppenum);
+}
+
+public class Picker {
+    public static string Show(string title) {
+        var dialog = (IFileOpenDialog)new FileOpenDialog();
+        uint options;
+        dialog.GetOptions(out options);
+        options |= 0x20u | 0x40u | 0x800u;
+        dialog.SetOptions(options);
+        if (!string.IsNullOrEmpty(title)) dialog.SetTitle(title);
+        int hr = dialog.Show(IntPtr.Zero);
+        if (hr != 0) return "";
+        IShellItem item;
+        dialog.GetResult(out item);
+        string path;
+        item.GetDisplayName(0x80058000u, out path);
+        return path ?? "";
+    }
+}
+"@
+$title = [Environment]::GetEnvironmentVariable('LUMEN_PICK_TITLE')
+[Console]::Out.Write([Picker]::Show($title))
+"##;
+
+    let script_path = std::env::temp_dir().join("lumen-modern-folder-picker.ps1");
+    std::fs::write(&script_path, PICKER).map_err(|e| format!("写入文件夹选择器失败：{e}"))?;
+    let mut child = Command::new(shell_exe())
+        .args(["-NoProfile", "-Sta", "-File"])
+        .arg(&script_path)
+        .env("LUMEN_PICK_TITLE", title)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("启动文件夹选择器失败：{e}"))?;
+
+    let mut buf = String::new();
+    if let Some(mut out) = child.stdout.take() { let _ = out.read_to_string(&mut buf); }
+    let _ = child.wait();
+    let path = buf.trim().to_string();
+    Ok(if path.is_empty() { None } else { Some(path) })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_directory_blocking(_title: &str) -> Result<Option<String>, String> {
+    Err("当前平台暂不支持系统目录选择".into())
+}
+
+/// 导出界面配置 JSON：系统保存对话框由 PowerShell 提供，Rust 负责落盘。
+#[tauri::command]
+async fn build_identity_archive(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    use serde_json::Value;
+    use std::collections::{BTreeSet, HashMap};
+
+    fn safe_name(name: &str) -> String {
+        let cleaned: String = name.chars().map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c }).collect();
+        let trimmed = cleaned.trim().trim_matches('.').trim();
+        if trimmed.is_empty() { "未命名".into() } else { trimmed.to_string() }
+    }
+
+    let root = { state.library.read().await.root.clone() };
+    if root.is_empty() { return Err("作品库尚未载入".into()); }
+    let root = PathBuf::from(root);
+    let registry: Value = std::fs::read_to_string(crate::writes::registry_path(&root))
+        .ok().and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let groups: HashMap<String, String> = registry["authorGroups"].as_array()
+        .map(|arr| arr.iter().filter_map(|g| Some((g["id"].as_str()?.to_string(), g["name"].as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    let group_of = &registry["authorGroupOf"];
+    let pinned_names: std::collections::HashSet<String> = registry["pins"].as_array()
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let archive = root.join("identities");
+    std::fs::create_dir_all(&archive).map_err(|e| format!("创建身份目录失败：{e}"))?;
+    let mut authors = 0u64;
+    let mut works = 0u64;
+    let mut categories = BTreeSet::new();
+
+    let cats = std::fs::read_dir(&archive).map_err(|e| format!("读取身份目录失败：{e}"))?;
+    for cat in cats.flatten() {
+        if !cat.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
+        let cat_path = cat.path();
+        let cat_name = cat.file_name().to_string_lossy().to_string();
+        if cat_name.starts_with('.') { continue; }
+        let Ok(entries) = std::fs::read_dir(&cat_path) else { continue };
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) { continue; }
+            let author_dir = entry.path();
+            let meta_path = author_dir.join("author.json");
+            if !meta_path.is_file() { continue; }
+            let meta: Value = std::fs::read_to_string(&meta_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+            let name = meta["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or(&cat_name).to_string();
+            let pinned = meta["pinned"].as_bool().unwrap_or(false) || pinned_names.contains(&format!("name:{name}"));
+            let target_cat = if pinned { "置顶".to_string() } else {
+                group_of.get(format!("name:{name}")).and_then(|v| v.as_str()).and_then(|id| groups.get(id)).cloned().unwrap_or_else(|| "未分类".into())
+            };
+            categories.insert(target_cat.clone());
+            let target = archive.join(safe_name(&target_cat)).join(safe_name(&name));
+            if target != author_dir {
+                if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).ok(); }
+                if !target.exists() { let _ = std::fs::rename(&author_dir, &target); }
+            }
+            let final_dir = if target.exists() { target } else { author_dir.clone() };
+            authors += 1;
+            if let Ok(ws) = std::fs::read_dir(final_dir.join("works")) {
+                works += ws.flatten().filter(|w| w.path().join("work.json").is_file()).count() as u64;
+            }
+        }
+    }
+    let _ = std::fs::write(archive.join(".lumen-generated"), "generated by Private Screening; safe to rebuild\n");
+    crate::writes::invalidate_identity_cache();
+    Ok(serde_json::json!({ "ok": true, "root": archive.to_string_lossy(), "authors": authors, "works": works, "categories": categories }))
+}
+
+#[tauri::command]
+async fn import_library_registry(state: State<'_, AppState>, json: String) -> Result<(), String> {
+    let parsed: serde_json::Value = serde_json::from_str(&json).map_err(|e| format!("作品库配置不是有效 JSON：{e}"))?;
+    let obj = parsed.as_object().ok_or_else(|| "作品库配置顶层必须是对象".to_string())?.clone();
+    let root = { state.library.read().await.root.clone() };
+    if root.is_empty() { return Err("作品库尚未载入".into()); }
+    crate::writes::save_registry(&PathBuf::from(root), &obj)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn export_config(json: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || export_config_blocking(&json))
+        .await
+        .map_err(|e| format!("配置导出任务失败：{e}"))?
+}
+
+#[cfg(target_os = "windows")]
+fn export_config_blocking(json: &str) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "Add-Type -AssemblyName System.Windows.Forms | Out-Null; \
+        $d = New-Object System.Windows.Forms.SaveFileDialog; \
+        $d.Title = '导出 Private Screening 配置'; \
+        $d.Filter = 'Private Screening 配置 (*.json)|*.json'; \
+        $d.FileName = 'private-screening-config.json'; \
+        if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }";
+    let mut child = Command::new(shell_exe())
+        .args(["-NoProfile", "-Sta", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn().map_err(|e| format!("启动保存对话框失败：{e}"))?;
+    let mut buf = String::new();
+    if let Some(mut out) = child.stdout.take() { let _ = out.read_to_string(&mut buf); }
+    let _ = child.wait();
+    let path = buf.trim().to_string();
+    if path.is_empty() { return Ok(None); }
+    std::fs::write(&path, json).map_err(|e| format!("写入配置文件失败：{e}"))?;
+    Ok(Some(path))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn export_config_blocking(_json: &str) -> Result<Option<String>, String> {
+    Err("当前平台暂不支持配置导出对话框".into())
+}
+
+/// 选择并读取配置文件；只读取用户通过系统对话框选中的文件。
+#[tauri::command]
+async fn import_config() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(import_config_blocking)
+        .await
+        .map_err(|e| format!("配置导入任务失败：{e}"))?
+}
+
+#[cfg(target_os = "windows")]
+fn import_config_blocking() -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "Add-Type -AssemblyName System.Windows.Forms | Out-Null; \
+        $d = New-Object System.Windows.Forms.OpenFileDialog; \
+        $d.Title = '导入 Private Screening 配置'; \
+        $d.Filter = 'Private Screening 配置 (*.json)|*.json'; \
+        $d.CheckFileExists = $true; \
+        if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.FileName) }";
+    let mut child = Command::new(shell_exe())
+        .args(["-NoProfile", "-Sta", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn().map_err(|e| format!("启动打开对话框失败：{e}"))?;
+    let mut buf = String::new();
+    if let Some(mut out) = child.stdout.take() { let _ = out.read_to_string(&mut buf); }
+    let _ = child.wait();
+    let path = buf.trim().to_string();
+    if path.is_empty() { return Ok(None); }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("读取配置文件失败：{e}"))?;
+    if text.len() > 2 * 1024 * 1024 { return Err("配置文件过大".into()); }
+    Ok(Some(text))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn import_config_blocking() -> Result<Option<String>, String> {
+    Err("当前平台暂不支持配置导入对话框".into())
+}
+
+#[tauri::command]
+async fn pick_browser() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(pick_browser_blocking)
+        .await
+        .map_err(|e| format!("浏览器选择任务失败：{e}"))?
+}
+
+#[cfg(target_os = "windows")]
+fn pick_browser_blocking() -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = "Add-Type -AssemblyName System.Windows.Forms | Out-Null; \
+         $f = New-Object System.Windows.Forms.OpenFileDialog; \
+         $f.Title = '选择浏览器'; \
+         $f.Filter = '可执行文件 (*.exe)|*.exe|所有文件 (*.*)|*.*'; \
+         $f.CheckFileExists = $true; \
+         if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($f.FileName) }";
+
+    let mut child = Command::new(shell_exe())
+        .args(["-NoProfile", "-Sta", "-NonInteractive", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("启动浏览器选择器失败：{e}"))?;
+
+    let start = Instant::now();
+    let timeout = Duration::from_secs(600);
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let mut out = String::new();
+            if let Some(mut stdout) = child.stdout.take() {
+                stdout.read_to_string(&mut out).map_err(|e| e.to_string())?;
+            }
+            if !status.success() {
+                return Err("浏览器选择器异常退出".into());
+            }
+            let value = out.trim().to_string();
+            return Ok(if value.is_empty() { None } else { Some(value) });
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            return Err("浏览器选择超时".into());
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn pick_browser_blocking() -> Result<Option<String>, String> {
+    Err("当前平台暂不支持系统文件选择".into())
+}
+
+/// 打开外部链接（仅 http/https，校验在 Rust 侧完成）。
+#[tauri::command]
+fn open_url(url: String, browser: Option<String>) -> Result<(), String> {
+    crate::url::open_external(&url, browser.as_deref())
+}
+
+#[tauri::command]
+async fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let media_root = state.library.read().await.media_dir.clone();
+    let raw = std::path::Path::new(&path);
+    let p = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::path::PathBuf::from(media_root).join(raw)
+    };
+    if !p.exists() {
+        return Err(format!("路径不存在：{}", p.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = std::process::Command::new("explorer");
+        cmd.arg(format!("/select,{}", p.display()));
+        cmd.spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let parent = if p.is_dir() { p.as_path() } else { p.parent().unwrap_or(p.as_path()) };
+        std::process::Command::new("xdg-open")
+            .arg(parent)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let mut wb = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Private Screening")
+                .inner_size(1440.0, 900.0)
+                .min_inner_size(1080.0, 700.0)
+                .center()
+                .decorations(false)
+                .shadow(true);
+            let runtime_dir = runtime_dir();
+            let webview_dir = runtime_dir.join("webview2");
+            if let Err(e) = std::fs::create_dir_all(&webview_dir) {
+                eprintln!("[lumen] runtime dir error: {e}");
+                return Err(e.into());
+            }
+            let thumb_cache = runtime_dir.join("thumb-cache");
+            if let Err(e) = std::fs::create_dir_all(&thumb_cache) {
+                eprintln!("[lumen] thumb cache dir error: {e}");
+                return Err(e.into());
+            }
+            eprintln!("[lumen] runtime dir: {}", runtime_dir.display());
+            wb = wb.data_directory(webview_dir);
+            if let Ok(args) = std::env::var("LUMEN_WEBVIEW_ARGS") {
+                wb = wb.additional_browser_args(&args);
+            }
+            match wb.build() {
+                Ok(win) => {
+                    let _ = win.unmaximize();
+                    let _ = win.set_size(tauri::LogicalSize::new(1440.0, 900.0));
+                    let _ = win.center();
+                }
+                Err(e) => {
+                    eprintln!("[lumen] window error: {e:?}");
+                    return Err(e.into());
+                }
+            }
+            let lib = library::load();
+            eprintln!("[lumen] library loaded: {} works, {} authors, err={:?}", lib.stats.works, lib.stats.authors, lib.error);
+            let (port, library) = match tauri::async_runtime::block_on(server::start(lib, Some(thumb_cache.clone()))) {
+                Ok(v) => v,
+                Err(e) => { eprintln!("[lumen] server error: {e}"); return Err(Box::<dyn std::error::Error>::from(e)); }
+            };
+            eprintln!("[lumen] server on {port}");
+            app.manage(AppState { library, port, thumb_dir: thumb_cache });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            api_port,
+            reload_library,
+            reveal_path,
+            get_settings,
+            get_overrides,
+            save_overrides,
+            pick_directory,
+            list_directory,
+            thumb_file,
+            pick_browser,
+            export_config,
+            build_identity_archive,
+            import_library_registry,
+            import_config,
+            open_url,
+            set_client_fullscreen,
+            client_fullscreen
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Private Screening");
+}

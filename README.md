@@ -1,0 +1,223 @@
+<div align="center">
+  <img src="docs/assets/banner.jpg" alt="Private Screening" width="100%" />
+</div>
+
+<br/>
+
+<p align="center">
+  <b>你的影像，安静地陈列在这里。</b><br/>
+  一个只在本机运行、不联网、不上传的私人影像库。
+</p>
+
+<p align="center">
+  <img alt="Windows" src="https://img.shields.io/badge/Windows-10%20%2F%2011-1C1916?style=flat-square">
+  <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-2C2A26?style=flat-square&logo=tauri&logoColor=EADFCC">
+  <img alt="Vue" src="https://img.shields.io/badge/Vue-3-2C2A26?style=flat-square&logo=vue.js&logoColor=EADFCC">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-2C2A26?style=flat-square&logo=rust&logoColor=EADFCC">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.6.0-CEAC7A?style=flat-square">
+  <img alt="Local first" src="https://img.shields.io/badge/local--first-no%20upload-CEAC7A?style=flat-square">
+</p>
+
+<p align="center">
+  <a href="#为什么叫-private-screening">命名</a> · 
+  <a href="#总览">总览</a> · 
+  <a href="#截屏">截屏</a> · 
+  <a href="#特性">特性</a> · 
+  <a href="#快速开始">快速开始</a> · 
+  <a href="#架构">架构</a> · 
+  <a href="#构建与发布">构建</a> · 
+  <a href="docs/BUILD_REQUIREMENTS.md">依赖清单</a>
+</p>
+
+---
+
+## 为什么叫 Private Screening
+
+Private Screening 是电影工业里的「私人放映」：不对外售票，只给一小撮人看。
+这个项目也是一样——它不托管你的影像，不上传、不转码、不做社交，只在你自己的电脑上，
+把本地文件整理成一座安静、私人的放映室。
+
+## 总览
+
+Private Screening 是一个 Windows 桌面应用：Vue 3 负责界面，Tauri 2 / Rust 负责窗口、
+本地媒体服务与写操作。启动时扫描作品库目录，运行时不需要任何外部后端。
+
+- **本地优先**：媒体、身份牌、索引全部留在磁盘上，没有账号，没有云端。
+- **目录即数据库**：作品库就是一组文件夹，换机器时复制目录即可。
+- **写操作内置**：导入、归档、改名、合并、去重、编辑全部由 Rust 直接落盘。
+- **为观看而生**：虚拟滚动、影院播放器、自动连播、可改键位。
+
+## 截屏
+
+<img src="docs/assets/screens/overview.jpg" alt="总览" width="100%" />
+
+| 全部作品 | 作者 | 播放器 |
+| :---: | :---: | :---: |
+| <img src="docs/assets/screens/browse.jpg" alt="全部作品" width="100%" /> | <img src="docs/assets/screens/authors.jpg" alt="作者" width="100%" /> | <img src="docs/assets/screens/player.jpg" alt="播放器" width="100%" /> |
+
+> 截图使用虚构的示例作品库生成，不包含真实媒体或作者信息。
+
+## 特性
+
+| | |
+| --- | --- |
+| **本地优先**<br/>媒体不上传、不转码、不生成云端副本，断网也能完整使用。 | **作品库即目录**<br/>media / identities / server 三段式结构，可被脚本与其他工具复用。 |
+| **万级虚拟滚动**<br/>只渲染视口附近的卡片，大库也能保持顺滑。 | **影院播放器**<br/>沉浸模式、自动连播、进度记忆、作者作品栏、可改键位。 |
+| **作者档案**<br/>按作者聚合作品，支持置顶、分类、改名与合并。 | **导入与归档**<br/>按作者/作品自动落位，同名文件自动编号，不覆盖。 |
+| **重复清理**<br/>按内容指纹扫描重复件，每组保留一份，回收磁盘。 | **可改键位**<br/>播放器与全局快捷键都能逐键改绑、加备用键、恢复默认。 |
+
+## 快速开始
+
+### 你需要
+
+| 依赖 | 版本 | 备注 |
+| --- | --- | --- |
+| Windows | 10 / 11 x64 | WebView2 运行时通常已自带 |
+| Node.js | 20 LTS+ | 仅开发与构建需要 |
+| Rust | stable | 推荐 MSVC，也支持 GNU / w64devkit |
+| ffmpeg | 可选 | 视频封面缩略图需要 |
+
+完整版本要求、GNU 工具链配置与常见问题见 **[构建依赖清单](docs/BUILD_REQUIREMENTS.md)**。
+
+### 运行
+
+~~~powershell
+git clone <your-repo-url> private-screening
+cd private-screening
+npm ci
+
+# 浏览器预览前端
+npm run dev
+
+# 桌面窗口 + Vite HMR（推荐）
+npm run desktop:dev
+~~~
+
+### 第一次打开
+
+启动后如果提示「未找到数据目录」，在 **偏好设置 → 作品库** 里选择作品库根目录。
+路径会保存到 exe 同目录的 .runtime/settings.json，下次直接打开。
+
+## 架构
+
+~~~mermaid
+flowchart LR
+  A["Vue 3 界面"] -->|Tauri IPC| B["Rust 命令层"]
+  A -->|本地 HTTP| C["axum · 127.0.0.1"]
+  B --> C
+  C --> D[("作品库<br/>media / identities / server")]
+  C --> E[(".runtime<br/>缩略图 / 设置 / WebView2")]
+~~~
+
+- 前端不直接读写磁盘，所有写操作通过 Tauri invoke 进入 Rust；
+- 本地 HTTP 服务只绑定 127.0.0.1，负责静态页、媒体 Range 与缩略图；
+- 作品库与运行缓存分离，删除 .runtime 不会影响媒体。
+
+## 项目结构
+
+~~~text
+private-screening/
+├─ src/                      Vue 3 前端（组件 / 视图 / 样式 / lib）
+├─ src-tauri/                Tauri 2 + Rust
+│  ├─ src/                   窗口、HTTP、作品库扫描、写接口
+│  ├─ capabilities/          窗口权限声明
+│  ├─ icons/                 应用图标
+│  └─ tauri.conf.json        打包与窗口配置
+├─ docs/
+│  ├─ BUILD_REQUIREMENTS.md  构建 / 运行依赖清单
+│  ├─ DEVELOPMENT_GUIDE.md   架构与目录详解
+│  └─ assets/                README 图片
+├─ scripts/start-lumen.ps1   本地启动 / 检查脚本
+├─ .cargo/config.toml.example  GNU 工具链示例配置
+└─ package.json
+~~~
+
+## 作品库
+
+~~~text
+library-root/
+├─ media/
+│  └─ <作者>/<作品>/*.jpg|*.png|*.mp4
+├─ identities/              作者 / 作品身份牌（可选）
+│  ├─ registry.json
+│  └─ <分类>/<作者>/...
+└─ server/
+   └─ data.json             板块 / 归属 / 资料（可选）
+~~~
+
+- server/data.json 缺失时按空库处理；
+- 至少存在 media/ 或 server/ 之一，目录才会被识别为作品库；
+- 媒体与身份牌是用户数据，永远不要提交到仓库。
+
+## 构建与发布
+
+~~~powershell
+# 安装包 + 绿色版原料
+npm run desktop:build
+
+# 只出绿色版原料，跳过安装包
+npm run desktop:build -- --no-bundle
+~~~
+
+产物：
+
+~~~text
+src-tauri/target/release/
+├─ private-screening.exe
+├─ WebView2Loader.dll
+└─ bundle/nsis/Private Screening_0.6.0_x64-setup.exe
+~~~
+
+绿色版 = private-screening.exe + WebView2Loader.dll，二者必须同目录。
+目标机器需要 WebView2 Runtime（Windows 11 与较新的 Windows 10 已自带）。
+
+### 路径含空格
+
+Rust 的 windres 对含空格的 target 路径不友好。项目路径含空格时先映射盘符：
+
+~~~powershell
+subst L: "D:\Project Collection"
+cd L:\lumen-desktop
+npm run desktop:build
+~~~
+
+## 环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| LUMEN_LIBRARY_ROOT | 作品库根目录（低于应用内设置） |
+| LUMEN_DATA_DIR | 运行数据目录，默认 exe 同目录 .runtime/ |
+| LUMEN_FFMPEG | ffmpeg 可执行文件路径 |
+| LUMEN_WEBVIEW_ARGS | 额外 WebView2 参数，例如远程调试端口 |
+
+> 前缀沿用 LUMEN_ 是内部兼容命名，不影响最终用户。
+
+## 开发约定
+
+~~~powershell
+npm run typecheck   # 类型检查
+npm test            # 单元测试
+npm run build       # 前端产物
+~~~
+
+- 提交前至少跑 typecheck 与 test；
+- 不提交 media/、identities/、.runtime/、node_modules/、target/；
+- 修改 Rust 写接口时，同时检查 admin / writes / server 三处的副作用。
+
+## 路线图
+
+- 更细的导入预览与冲突策略；
+- 作品库跨盘迁移与校验；
+- 可选的本地播放列表 / 标签体系。
+
+## 贡献
+
+欢迎 issue 与 pull request。提交前请先开 issue 描述动机与范围，避免大改动返工。
+
+## License
+
+当前仓库尚未附带许可证文件。若你计划二次开发或分发，请先与作者确认授权方式。
+
+---
+
+<p align="center"><sub>Private Screening · 私人放映 · 本地影像库</sub></p>

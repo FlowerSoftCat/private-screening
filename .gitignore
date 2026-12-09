@@ -1,0 +1,36 @@
+node_modules/
+dist/
+src-tauri/target/
+.toolchain/
+.cargo/config.toml
+.webview2*/
+.runtime/
+.tmp/
+src-tauri/.appdata/
+src-tauri/.localappdata/
+src-tauri/.tmp/
+src-tauri/.webview2/
+tools/shots-*/
+.localappdata/
+.appdata/
+*.log
+
+# 作品库数据：绝不入库
+media/
+identities/
+server/data.json
+server/config.json
+server/dup-cache.json
+server/thumb-cache/
+
+# 构建生成 / 外部工具痕迹
+src-tauri/gen/schemas/
+.workbuddy/
+lumen-desktop/
+*.dmp
+.DS_Store
+Thumbs.db
+
+# 临时媒体 / 运行目录变体
+/*.mp4
+.runtime*/

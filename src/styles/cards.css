@@ -1,0 +1,125 @@
+/* Private Screening — cards: contact-sheet gallery, hover dossier, virtual grid */
+.vg { height: 100%; overflow: auto; position: relative; }
+.vg-canvas { position: relative; width: 100%; }
+.vg-cell { position: absolute; top: 0; left: 0; will-change: transform; }
+.work-card {
+  position: relative;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  background: var(--surface-3);
+  cursor: pointer;
+  outline: none;
+  isolation: isolate;
+  container-type: inline-size;
+  transition: transform 0.32s var(--ease), box-shadow 0.32s var(--ease);
+}
+.vg .work-card { height: 100%; }
+.work-card:hover { transform: translateY(-3px); box-shadow: 0 2px 6px rgba(45, 35, 22, 0.1), 0 20px 42px rgba(45, 35, 22, 0.16); }
+.work-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.work-card.is-selected { box-shadow: 0 0 0 2px var(--accent), 0 20px 42px rgba(45, 35, 22, 0.16); }
+
+.wc-cover {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  width: 100%;
+  overflow: hidden;
+  border-radius: inherit;
+  background: linear-gradient(145deg, #ddd3c2, #cabfae);
+}
+.vg .wc-cover { height: 100%; aspect-ratio: auto; }
+.wc-cover img {
+  width: 100%; height: 100%; object-fit: cover;
+  transform: scale(1.002) translateZ(0);
+  transition: transform 0.75s var(--ease), filter 0.4s var(--ease);
+  filter: saturate(0.96) contrast(1.01);
+}
+.work-card:hover .wc-cover img { transform: scale(1.035) translateZ(0); filter: saturate(1.03) contrast(1.02); }
+.wc-fallback {
+  width: 100%; height: 100%;
+  display: grid; place-items: center;
+  background:
+    radial-gradient(120% 80% at 20% 12%, rgba(255, 255, 255, 0.22), transparent 62%),
+    linear-gradient(145deg, #cfc4b2, #b3a58f);
+  color: rgba(255, 255, 255, 0.8);
+  font-family: var(--serif); font-size: 30px; letter-spacing: 0.06em;
+}
+.wc-shade {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(20, 16, 12, 0.26) 0%, transparent 26%, transparent 58%, rgba(20, 16, 12, 0.34) 100%),
+    linear-gradient(0deg, rgba(20, 16, 12, 0.12), transparent 26%);
+}
+.wc-top { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; align-items: center; gap: 6px; z-index: 3; }
+.wc-kind, .wc-pin {
+  height: 21px; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px;
+  border-radius: 6px; background: rgba(22, 18, 14, 0.46); border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px); color: rgba(255, 252, 246, 0.94);
+  font-size: 9px; font-weight: 500; letter-spacing: 0.02em;
+}
+.wc-pin { padding: 0 5px; color: #f2c987; }
+
+.wc-hover {
+  position: absolute; inset: 0; z-index: 3;
+  display: flex; flex-direction: column; justify-content: flex-end; gap: 6px;
+  padding: 14px;
+  background: linear-gradient(180deg, rgba(18, 15, 11, 0.06) 0%, rgba(18, 15, 11, 0.2) 38%, rgba(18, 15, 11, 0.82) 78%, rgba(18, 15, 11, 0.94) 100%);
+  color: #fbf7ef;
+  opacity: 0;
+  transition: opacity 0.26s var(--ease);
+  pointer-events: none;
+}
+.work-card:hover .wc-hover, .work-card:focus-within .wc-hover { opacity: 1; pointer-events: auto; }
+.wc-hover-eyebrow {
+  display: flex; align-items: center; gap: 8px;
+  font-family: var(--mono); font-size: 8px; letter-spacing: 0.14em; text-transform: uppercase;
+  color: rgba(251, 247, 239, 0.58);
+}
+.wc-hover-eyebrow span + span::before { content: "·"; margin-right: 8px; }
+.wc-hover-title {
+  font-family: var(--serif); font-size: 17px; font-weight: 600; line-height: 1.28;
+  letter-spacing: 0.006em;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.wc-hover-facts { display: flex; flex-wrap: wrap; gap: 4px 9px; font-size: 9.5px; color: rgba(251, 247, 239, 0.66); }
+.wc-hover-facts span + span::before { content: "·"; margin-right: 9px; color: rgba(251, 247, 239, 0.3); }
+.wc-hover-boards { display: flex; flex-wrap: wrap; gap: 4px; }
+.wc-hover-boards span {
+  height: 18px; display: inline-flex; align-items: center; padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08); font-size: 8.5px; color: rgba(251, 247, 239, 0.78);
+}
+.wc-hover-actions { display: flex; align-items: center; gap: 4px; margin-top: 3px; }
+.wc-act {
+  height: 27px; display: inline-flex; align-items: center; gap: 4px; padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px;
+  background: rgba(255, 255, 255, 0.09); color: rgba(251, 247, 239, 0.9);
+  font-size: 9.5px; font-weight: 500; backdrop-filter: blur(6px);
+  transition: background 0.16s, border-color 0.16s, transform 0.16s;
+}
+.wc-act:hover { background: rgba(255, 255, 255, 0.19); border-color: rgba(255, 255, 255, 0.3); transform: translateY(-1px); }
+.wc-act.is-primary { background: #fbf7ef; border-color: #fbf7ef; color: var(--ink); }
+.wc-act.is-primary:hover { background: #fff; }
+.wc-act.is-icon { width: 27px; padding: 0; justify-content: center; margin-left: auto; }
+.wc-body, .wc-bottom { display: none; }
+
+/* Narrow cards switch the dossier actions to icon buttons so Chinese labels never stack. */
+@container (max-width: 252px) {
+  .wc-act { width: 28px; padding: 0; gap: 0; justify-content: center; }
+  .wc-act span { display: none; }
+}
+@container (max-width: 200px) {
+  .wc-hover { padding: 10px; gap: 4px; }
+  .wc-hover-title { font-size: 14px; }
+  .wc-hover-facts { font-size: 8px; }
+  .wc-hover-boards { display: none; }
+}
+
+/* Hover dossier keeps type legible on very bright covers */
+.wc-hover::before {
+  content: ""; position: absolute; inset: auto 0 0 0; height: 72%;
+  background: linear-gradient(0deg, rgba(12, 10, 8, 0.55), transparent);
+  z-index: -1;
+}
+@media (hover: none) {
+  .wc-hover { opacity: 1; pointer-events: auto; background: linear-gradient(180deg, transparent 40%, rgba(18, 15, 11, 0.88) 100%); }
+}

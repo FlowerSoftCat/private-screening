@@ -1,0 +1,24 @@
+# 复制为 .cargo/config.toml 后按自己的机器修改。
+# 说明：本文件本身会被 .gitignore 忽略，避免把个人路径提交上去。
+#
+# 方案 A：MSVC 工具链（推荐大多数 Windows 开发者）
+#   先安装 Visual Studio Build Tools（含“使用 C++ 的桌面开发”与 Windows SDK），
+#   然后 rustup default stable-x86_64-pc-windows-msvc
+#   此时不需要下面的 [target] 段。
+#
+# 方案 B：GNU 工具链（本仓库作者使用 w64devkit）
+#   rustup default stable-x86_64-pc-windows-gnu
+#   把 w64devkit 解压到任意位置，并修改下面的 linker / ar 路径。
+
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+git-fetch-with-cli = true
+
+[target.x86_64-pc-windows-gnu]
+linker = "C:/path/to/w64devkit/w64devkit/bin/gcc.exe"
+ar = "C:/path/to/w64devkit/w64devkit/bin/ar.exe"
