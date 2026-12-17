@@ -17,6 +17,6 @@ export function toast(msg: string, kind: "info" | "error" | "ok" = "info") {
   toasts.value.push({ id, msg, kind });
   window.setTimeout(() => {
     toasts.value = toasts.value.filter((t) => t.id !== id);
-  }, kind === "error" ? 4200 : 2600);
+  }, kind === "error" ? 3200 : 1500);
 }
 

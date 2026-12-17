@@ -6,6 +6,8 @@ import TopBar from "./components/TopBar.vue";
 import DetailPanel from "./components/DetailPanel.vue";
 import PlayerOverlay from "./components/PlayerOverlay.vue";
 import Toasts from "./components/Toasts.vue";
+import ConfirmDialog from "./components/ConfirmDialog.vue";
+import OperationProgress from "./components/OperationProgress.vue";
 import SettingsPanel from "./components/SettingsPanel.vue";
 import ManagePanel from "./components/ManagePanel.vue";
 import WorkManageModal from "./components/WorkManageModal.vue";
@@ -18,13 +20,32 @@ import AboutView from "./views/AboutView.vue";
 import MessageBar from "./components/ui/MessageBar.vue";
 import ShortcutSheet from "./components/ShortcutSheet.vue";
 import {
-  accentTheme, back, boardId, boot, canBack, closeDetail,
+  accentTheme, authors, authorName, back, boardId, boot, canBack, closeDetail,
   closeManage, closeSettings, closeShortcuts, closeWorkManage, detailOpen, fatalError, keyCaptureActive, library, loading,
-  manageOpen, matchesKey, openShortcuts, player, query, searching, settingsOpen, shortcutsOpen, ui, view, bootMs, workManage
+  manageOpen, matchesKey, openManage, openShortcuts, player, playerWork, query, searching, selectedWork, settingsOpen, shortcutsOpen, toast,
+  toggleAuthorPin, toggleWorkPin, ui, view, bootMs, workManage
 } from "./lib/store";
 import { installWheelRouter } from "./lib/wheel";
-import { toggleClientFullscreen, toggleClientMaximize } from "./lib/api";
+import { maximizeClientWindow, toggleClientFullscreen, toggleClientMaximize } from "./lib/api";
 
+async function quickTogglePin() {
+  if (player.open && playerWork.value) {
+    await toggleWorkPin(playerWork.value);
+    return;
+  }
+  if (view.value === "author" && authorName.value) {
+    const author = authors.value.find((a) => a.name === authorName.value);
+    if (author) {
+      await toggleAuthorPin(author);
+      return;
+    }
+  }
+  if (selectedWork.value) {
+    await toggleWorkPin(selectedWork.value);
+    return;
+  }
+  toast("先选中一个作品；或在作者页按 " + "P 置顶当前作者", "info");
+}
 const searchAsBrowse = computed(() => searching.value && view.value !== "authors");
 const current = computed(() => (searchAsBrowse.value ? "search" : view.value));
 const viewKey = computed(() => {
@@ -62,6 +83,20 @@ function onKey(e: KeyboardEvent) {
     return;
   }
 
+  // 全局导入入口：Ctrl/⌘ + I，浏览界面和播放器内都可直接打开导入窗口。
+  if (matchesKey(e, "importWorks") && !isTyping(e)) {
+    e.preventDefault();
+    if (!settingsOpen.value && !workManage.value) openManage("import");
+    return;
+  }
+
+  // 快速置顶：作者页置顶作者；播放器/详情/选中作品置顶作品。P 可再次取消。
+  if (matchesKey(e, "togglePin") && !isTyping(e) && !settingsOpen.value && !manageOpen.value && !workManage.value) {
+    e.preventDefault();
+    void quickTogglePin();
+    return;
+  }
+
   // 快捷键弹窗优先级最高：即使播放器开着，Esc 也只关弹窗。
   if (shortcutsOpen.value && e.key === "Escape") { e.preventDefault(); closeShortcuts(); return; }
 
@@ -87,7 +122,8 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener("keydown", onKey);
   uninstallWheel = installWheelRouter();
-  boot();
+  void boot();
+  if (ui.maximizeOnStart) void maximizeClientWindow().catch(() => {});
 });
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
@@ -135,6 +171,8 @@ onBeforeUnmount(() => {
     <WorkManageModal />
     <ContextMenu />
     <FolderBrowser />
+    <ConfirmDialog />
+    <OperationProgress />
     <Toasts />
     <MessageBar />
     <ShortcutSheet />

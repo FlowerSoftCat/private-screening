@@ -34,6 +34,9 @@
   font-family: var(--mono); font-size: 8px; letter-spacing: 0.16em;
   color: var(--ink-3); padding: 2px 5px; border: 1px solid var(--line); border-radius: 4px;
 }
+.tb-priv { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border: 1px solid color-mix(in srgb, #b7792f 35%, var(--line)); border-radius: 6px; background: color-mix(in srgb, #b7792f 8%, var(--surface-2)); color: #8a5a1f; font-family: var(--sans); font-size: 10.5px; font-weight: 600; letter-spacing: 0; line-height: 1; white-space: nowrap; }
+.tb-priv svg { flex: 0 0 auto; }
+.tb-priv.is-admin { color: #3f6b4a; border-color: color-mix(in srgb, #4f8060 38%, var(--line)); background: color-mix(in srgb, #4f8060 9%, var(--surface-2)); }
 .tb-crumb { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--ink-3); }
 .tb-crumb-dim { color: var(--muted); }
 .tb-crumb-sep { color: var(--line-strong); }
@@ -358,3 +361,17 @@
 
 .side-sec-title { display: inline-flex; align-items: center; gap: 5px; }
 .side-sec-title svg { opacity: 0.7; }
+
+/* 搜索下拉候选（InlineSearch / TopBar 共用） */
+.inline-search { position: relative; }
+.top-search { position: relative; }
+.search-suggest { position: absolute; top: calc(100% + 6px); right: 0; z-index: 80; width: min(430px, 82vw); max-height: 360px; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 18px 40px rgba(0,0,0,.18); }
+.search-suggest-title { padding: 5px 8px 3px; font-size: 9px; letter-spacing: .08em; color: var(--muted); }
+.search-suggest-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
+.search-suggest-row:hover, .search-suggest-row:focus-visible { outline: none; background: var(--surface-2); }
+.search-suggest-kind { flex: 0 0 auto; padding: 1px 5px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 5px; color: var(--accent); font-size: 8.5px; }
+.search-suggest-kind.is-author { border-color: var(--line); color: var(--ink-2); }
+.search-suggest-row b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 500; }
+.search-suggest-row small { flex-shrink: 0; color: var(--muted); font-size: 9px; }
+/* 候选行整行都是点击区：标题、作者与日期文字本身不参与命中，避免右侧文字区域点不到 */
+.search-suggest-row * { pointer-events: none; }

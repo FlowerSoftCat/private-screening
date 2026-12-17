@@ -36,6 +36,9 @@ const todayYears = computed(() => {
   return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 6).map(([year, count]) => ({ year, count }));
 });
 const topAuthors = computed(() => multiAuthors.value.slice().sort((a, b) => b.count - a.count).slice(0, 6));
+/** 首页顶部文案可自定义；留空时使用中性的默认标题/说明，不再用固定文案。 */
+const heroTitle = computed(() => ui.heroTitle.trim() || "本地作品库");
+const heroIntro = computed(() => ui.heroIntro.trim() || `${stats.value?.works ?? 0} 件作品按日期排列；本地目录直读，不上传。`);
 
 const rotateSeed = ref(Date.now() >>> 0);
 const rotateList = computed(() => {
@@ -78,11 +81,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="home" data-scroll-root>
     <!-- 紧凑首屏：文案 + 今日一帧，高度固定但不再占满一屏 -->
-    <section class="home-hero">
+    <section v-if="ui.heroEnabled !== false" class="home-hero">
       <div class="hh-copy">
         <div class="hh-eyebrow">LOCAL LIBRARY · {{ libraryGeneratedAt ? "已索引" : "就绪" }}</div>
-        <h1>你的影像，<em>安静地陈列在这里。</em></h1>
-        <p>{{ stats?.works ?? 0 }} 件作品按作品日期自动编排；本地目录直读，不压缩、不上传。</p>
+        <h1>{{ heroTitle }}</h1>
+        <p>{{ heroIntro }}</p>
         <div class="hh-actions">
           <button class="btn btn-primary" @click="openBoard('all')"><Images :size="15" />浏览全部作品</button>
           <button class="btn btn-soft" @click="playRandom"><Shuffle :size="15" />随机播放</button>

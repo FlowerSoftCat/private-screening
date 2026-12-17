@@ -90,15 +90,29 @@ Private Screening 是一个 Windows 桌面应用：Vue 3 负责界面，Tauri 2 
 
 ### 运行
 
+日常使用请启动 **release 版**（没有 Vite 热更新、没有额外的开发终端窗口）：
+
 ~~~powershell
 git clone <your-repo-url> private-screening
 cd private-screening
 npm ci
 
+# 首次需要构建正式版（后续改代码后再重建）
+npm run desktop:build -- --no-bundle
+
+# 仅启动已构建的 release（不会起 Vite / tauri dev）
+powershell -ExecutionPolicy Bypass -File scripts\start-lumen.ps1
+~~~
+
+也可以直接运行 `src-tauri\target\release\private-screening.exe`（同目录需保留 WebView2Loader.dll）。
+
+下面仅用于开发调试：会保留一个终端窗口并启用 Vite HMR。
+
+~~~powershell
 # 浏览器预览前端
 npm run dev
 
-# 桌面窗口 + Vite HMR（推荐）
+# 桌面窗口 + Vite HMR（开发用，不推荐日常运行）
 npm run desktop:dev
 ~~~
 
@@ -181,6 +195,25 @@ Private Screening/
 
 ## 构建与发布
 
+一键产出「NSIS 安装包 + 绿色版 ZIP」：
+
+```powershell
+# 在项目根目录，先安装依赖 npm install 并确保 cargo 在 PATH
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1
+# 已经构建过、只重新整理 release/ 下的文件：
+powershell -ExecutionPolicy Bypass -File scripts\package-release.ps1 -SkipBuild
+```
+
+等价的手工步骤：
+
+```powershell
+npm run desktop:build
+# 安装包：src-tauri\target\release\bundle\nsis\Private Screening_<版本>_x64-setup.exe
+# 绿色版：把 src-tauri\target\release\private-screening.exe 和 WebView2Loader.dll 复制到同一文件夹，再打 zip
+```
+
+最终产物在 `release\PrivateScreening-<版本>\` 与 `release\PrivateScreening-<版本>-portable.zip`。
+
 ~~~powershell
 # 安装包 + 绿色版原料
 npm run desktop:build
@@ -199,17 +232,23 @@ src-tauri/target/release/
 ~~~
 
 绿色版 = private-screening.exe + WebView2Loader.dll，二者必须同目录。
+
+NSIS 安装包默认安装到 `D:\Program Files\Private Screening`（perMachine，会请求管理员权限）；如果电脑没有 D 盘，则从 C 盘之后按顺序找第一个存在的盘符，安装到其 `Program Files\Private Screening`。
 目标机器需要 WebView2 Runtime（Windows 11 与较新的 Windows 10 已自带）。
 
 ### 路径含空格
 
-Rust 的 windres 对含空格的 target 路径不友好。项目路径含空格时先映射盘符：
+Rust 的 windres 对含空格的 target 路径不友好。开发脚本会自动把 `CARGO_TARGET_DIR` 指向无空格的系统盘目录：
 
-~~~powershell
-subst L: "D:\Project Collection"
-cd L:\lumen-desktop
-npm run desktop:build
-~~~
+```text
+%LOCALAPPDATA%\PrivateScreening\cargo-target
+```
+
+不需要手动创建 `subst` 虚拟盘，也不会再占盘符。如果电脑里还有旧脚本留下的 `L:` 映射，可用下面的命令删除（新版脚本启动时也会自动清掉）：
+
+```powershell
+subst L: /D
+```
 
 ## 环境变量
 

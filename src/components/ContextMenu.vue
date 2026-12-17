@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from "vue";
-import { Copy, FolderOpen, Info, Layers, Play, Settings2, UserRound } from "lucide-vue-next";
+import { Copy, FolderOpen, Info, Layers, Pin, Play, Settings2, UserRound } from "lucide-vue-next";
+import { mediaAbsPath } from "../lib/api";
 import {
   closeContext, contextPos, contextWork, coverUrl, openAuthor, openWorkManage, play,
-  revealPath, selectWork, toast, todayWorks, view, visibleWorks, works
+  revealPath, selectWork, toast, todayWorks, toggleWorkPin, view, visibleWorks, works
 } from "../lib/store";
 
 const work = computed(() => contextWork.value);
@@ -25,13 +26,17 @@ const items = computed(() => {
   return [
     { id: "play", label: "播放作品", hint: "空格 / 回车", icon: Play, run: () => play(w, source) },
     { id: "detail", label: "查看作品档案", hint: "详情", icon: Info, run: () => selectWork(w, source) },
+    { id: "pin", label: Number(w.pinnedAt) > 0 ? "取消置顶作品" : "置顶作品", hint: "P", icon: Pin, run: () => { void toggleWorkPin(w); } },
     { id: "author", label: "查看 " + w.authorName, hint: "作者主页", icon: UserRound, run: () => openAuthor(w.authorName) },
     { id: "shelves", label: "加入 / 移出板块", hint: "归属", icon: Layers, run: () => openWorkManage(w) },
     { id: "manage", label: "管理作品（置顶 / 改名 / 删除 / BGM）", hint: "写盘", icon: Settings2, run: () => openWorkManage(w) },
     { id: "reveal", label: "在文件夹中显示", hint: "资源管理器", icon: FolderOpen, run: () => revealPath(w.rel).catch((e) => toast(e instanceof Error ? e.message : String(e), "error")) },
-    { id: "copy", label: "复制相对路径", hint: "Ctrl C", icon: Copy, run: async () => {
-      try { await navigator.clipboard.writeText(w.rel); toast("路径已复制", "ok"); }
-      catch { toast("复制失败", "error"); }
+    { id: "copy", label: "复制完整路径", hint: "Ctrl C", icon: Copy, run: async () => {
+      try {
+        const absolute = await mediaAbsPath(w.rel);
+        await navigator.clipboard.writeText(absolute || w.rel);
+        toast("完整路径已复制", "ok");
+      } catch { toast("复制失败", "error"); }
     } }
   ];
 });

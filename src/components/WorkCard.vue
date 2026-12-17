@@ -4,12 +4,19 @@ import {
   FileImage, Images, Info, MoreHorizontal, Music, Pin, Play, Radio, UserRound, Video
 } from "lucide-vue-next";
 import type { Work } from "../lib/types";
-import { coverUrl, openAuthor, openContext, shelfMap, ui } from "../lib/store";
+import { coverUrl, openAuthor, openContext, shelfMap, toggleWorkPin, ui } from "../lib/store";
 import { formatBytes, formatDate, kindMeta } from "../lib/format";
 
 const props = defineProps<{ work: Work; selected?: boolean; playable?: boolean }>();
 const emit = defineEmits<{ select: [work: Work]; play: [work: Work] }>();
 const failed = ref(false);
+const pinBusy = ref(false);
+async function togglePin() {
+  if (pinBusy.value) return;
+  pinBusy.value = true;
+  try { await toggleWorkPin(props.work); }
+  finally { pinBusy.value = false; }
+}
 
 const cover = computed(() => coverUrl(props.work));
 const meta = computed(() => kindMeta(props.work.kind));
@@ -81,6 +88,14 @@ function openMenu(e: MouseEvent) {
           <button class="wc-act is-primary" title="播放" aria-label="播放" @click.stop="play"><Play :size="13" /><span>播放</span></button>
           <button class="wc-act" title="查看档案" aria-label="查看档案" @click.stop="showDetail"><Info :size="13" /><span>档案</span></button>
           <button class="wc-act" title="查看作者" aria-label="查看作者" @click.stop="openAuthor(work.authorName)"><UserRound :size="13" /><span>作者</span></button>
+          <button
+            class="wc-act is-icon"
+            :class="{ 'is-on': Number(work.pinnedAt) > 0 }"
+            :title="Number(work.pinnedAt) > 0 ? '取消作品置顶' : '置顶这件作品'"
+            :aria-label="Number(work.pinnedAt) > 0 ? '取消作品置顶' : '置顶这件作品'"
+            :disabled="pinBusy"
+            @click.stop="togglePin"
+          ><Pin :size="14" /></button>
           <button class="wc-act is-icon" title="更多操作" aria-label="更多操作" @click.stop="openMenu"><MoreHorizontal :size="15" /></button>
         </div>
       </div>

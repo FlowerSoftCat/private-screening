@@ -1,12 +1,26 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { Search, X } from "lucide-vue-next";
-import { query, searching, searchOpen } from "../lib/store";
+import SearchSuggestList from "./SearchSuggestList.vue";
+import { useSearchSuggestions } from "../lib/searchSuggest";
+import type { Author, Work } from "../lib/types";
+import { openAuthor, query, searching, searchOpen, selectWork } from "../lib/store";
 
 const open = searchOpen;
 const input = ref<HTMLInputElement | null>(null);
 /** 输入中的草稿；只有提交时才写入 query 触发搜索。 */
 const draft = ref(query.value);
+const focused = ref(false);
+const suggestions = useSearchSuggestions(draft);
+const showSuggest = computed(() => open.value && focused.value && draft.value.trim().length > 0 && draft.value.trim() !== query.value);
+function pickWork(w: Work) {
+  draft.value = w.title || "";
+  query.value = w.title || "";
+  focused.value = false;
+  // 列表切到该作品的搜索结果，选中/高亮并滚动到它。
+  selectWork(w, [w]);
+}
+function pickAuthor(a: Author) { query.value = ""; draft.value = ""; focused.value = false; openAuthor(a.name); }
 
 async function toggle() {
   if (!open.value) {
@@ -42,7 +56,7 @@ watch(query, (v) => {
 </script>
 
 <template>
-  <div class="inline-search" :class="{ 'is-open': open || searching }">
+  <div class="inline-search" :class="{ 'is-open': open || searching }" @focusin="focused = true" @focusout="focused = false">
     <button type="button" class="icon-btn inline-search-btn" :title="open || searching ? '搜索' : '搜索（点击展开）'" @click="toggle">
       <Search :size="16" />
     </button>
@@ -57,5 +71,6 @@ watch(query, (v) => {
       @keydown.esc.stop="onEsc"
     />
     <button v-if="draft || query" type="button" class="icon-btn inline-search-clear" title="清除搜索" @click="clear"><X :size="13" /></button>
+    <SearchSuggestList v-if="showSuggest" :works="suggestions.works" :authors="suggestions.authors" @pick-work="pickWork" @pick-author="pickAuthor" />
   </div>
 </template>

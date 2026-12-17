@@ -98,6 +98,7 @@
 }
 .wc-act:hover { background: rgba(255, 255, 255, 0.19); border-color: rgba(255, 255, 255, 0.3); transform: translateY(-1px); }
 .wc-act.is-primary { background: #fbf7ef; border-color: #fbf7ef; color: var(--ink); }
+.wc-act.is-on { background: rgba(242, 201, 135, 0.94); border-color: rgba(242, 201, 135, 0.94); color: #4a3517; }
 .wc-act.is-primary:hover { background: #fff; }
 .wc-act.is-icon { width: 27px; padding: 0; justify-content: center; margin-left: auto; }
 .wc-body, .wc-bottom { display: none; }

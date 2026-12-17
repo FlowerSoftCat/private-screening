@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Work } from "../lib/types";
 import WorkCard from "./WorkCard.vue";
 
@@ -60,6 +60,22 @@ function reset() {
 }
 
 watch(() => [props.items.length, props.items[0]?.id, cols.value], reset);
+
+/** 搜索候选定位：选中的作品如果不在视口里，就滚动到它所在行并保持高亮。 */
+function scrollToSelected() {
+  if (!props.selectedId || !root.value) return;
+  const idx = props.items.findIndex((w) => w.id === props.selectedId);
+  if (idx < 0) return;
+  const r = Math.floor(idx / cols.value);
+  const top = PAD + r * stride.value;
+  const viewTop = root.value.scrollTop;
+  const bottom = top + cardH.value;
+  if (top < viewTop + 8 || bottom > viewTop + root.value.clientHeight - 8) {
+    root.value.scrollTop = Math.max(0, top - 40);
+    scrollTop.value = root.value.scrollTop;
+  }
+}
+watch([() => props.selectedId, () => props.items], () => nextTick(scrollToSelected));
 
 onMounted(() => {
   if (!root.value) return;

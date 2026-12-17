@@ -187,13 +187,17 @@
 .author-sec-count { font-family: var(--mono); font-size: 8.5px; color: var(--muted); }
 .author-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 14px; margin-top: 12px; }
 .author-grid.is-heat { margin-top: 18px; }
-.author-card { text-align: left; border-radius: 12px; transition: transform 0.28s var(--ease); }
+.author-card { text-align: left; border-radius: 12px; cursor: pointer; transition: transform 0.28s var(--ease); outline: none; }
 .author-card:hover { transform: translateY(-2px); }
 .ac-cover { position: relative; aspect-ratio: 5 / 6; border-radius: 11px; overflow: hidden; background: var(--surface-3); box-shadow: var(--shadow-sm); }
 .ac-cover img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.6s var(--ease); }
 .author-card:hover .ac-cover img { transform: scale(1.04); }
 .ac-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(18, 14, 10, 0.18), transparent 34%, rgba(18, 14, 10, 0.36)); }
 .ac-count { position: absolute; right: 8px; bottom: 8px; height: 20px; display: inline-flex; align-items: center; padding: 0 6px; border-radius: 5px; background: rgba(20, 16, 12, 0.5); backdrop-filter: blur(6px); color: #fbf7ef; font-family: var(--mono); font-size: 8.5px; }
+.ac-quick-pin { position: absolute; top: 8px; right: 8px; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: #fbf7ef; background: rgba(20, 16, 12, 0.46); backdrop-filter: blur(6px); opacity: 0; transform: translateY(-2px); transition: opacity .16s, transform .16s, background .16s, color .16s; cursor: pointer; z-index: 2; }
+.author-card:hover .ac-quick-pin, .author-card:focus-within .ac-quick-pin, .ac-quick-pin.is-on { opacity: 1; transform: translateY(0); }
+.ac-quick-pin.is-on { color: #4a3517; background: rgba(242, 201, 135, 0.94); }
+.ac-quick-pin:hover { background: rgba(242, 201, 135, 0.98); color: #4a3517; }
 .ac-pin { position: absolute; top: 8px; left: 8px; width: 21px; height: 21px; border-radius: 5px; display: grid; place-items: center; background: rgba(242, 201, 135, 0.9); color: #4a3517; }
 .ac-body { display: flex; align-items: center; gap: 8px; padding: 8px 2px 0; }
 .ac-avatar { width: 25px; height: 25px; border-radius: 50%; display: grid; place-items: center; background: var(--paper-deep); color: var(--ink-2); font-family: var(--serif); font-size: 11.5px; flex-shrink: 0; }
@@ -251,3 +255,34 @@
 .author-manage { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; font-size: 10.5px; color: var(--ink-3); white-space: nowrap; }
 .author-manage:hover { background: var(--surface-2); color: var(--ink); }
 .authors-tools { flex-wrap: wrap; justify-content: flex-end; }
+
+/* 作者卡片资料提示：封面下方一行，不覆盖图片 */
+.ac-info { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 5px 2px 0; }
+.ac-pill { display: inline-flex; align-items: center; gap: 3px; height: 19px; padding: 0 6px; border: 1px solid var(--line-soft); border-radius: 6px; background: var(--surface); color: var(--ink-2); font-size: 8.5px; line-height: 1; white-space: nowrap; transition: border-color .16s, color .16s, background .16s; }
+.ac-pill.is-link { background: var(--accent); border-color: transparent; color: #fff; cursor: pointer; }
+.ac-pill.is-link:hover { filter: brightness(1.08); }
+.ac-pill.is-ok { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); }
+.ac-pill.ac-id { max-width: 82px; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 19px; }
+.ac-pill.is-missing { border-style: dashed; color: var(--muted); background: transparent; cursor: pointer; }
+.ac-pill.is-missing:hover { border-color: var(--accent); color: var(--accent); }
+
+/* 作者主页日期筛选 */
+.ah-date-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding-bottom: 2px; }
+.ah-date-label { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; color: var(--muted); white-space: nowrap; }
+.ah-date-filter .settings-select { height: 28px; padding: 0 8px; font-size: 10px; }
+.ah-date-filter .settings-select:disabled { opacity: .55; cursor: not-allowed; }
+
+/* 作者主页头部：醒目作品数 / 可复制抖音号 / 日期跨度 */
+.ah-facts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ah-fact { display: inline-flex; align-items: center; gap: 5px; height: 27px; padding: 0 9px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface); color: var(--ink-2); font-size: 9.5px; white-space: nowrap; }
+.ah-fact.is-count { border-color: color-mix(in srgb, var(--accent) 32%, var(--line-soft)); background: color-mix(in srgb, var(--accent) 9%, var(--surface)); }
+.ah-fact.is-count b { font-family: var(--serif); font-size: 17px; line-height: 1; color: var(--accent); }
+.ah-fact.is-copy { cursor: pointer; }
+.ah-fact.is-copy:hover { border-color: var(--accent); color: var(--accent); }
+.ah-fact.is-copy b { max-width: 190px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; letter-spacing: .02em; }
+.ah-fact-label { color: var(--muted); font-size: 9px; }
+.ah-fact.is-empty { border-style: dashed; color: var(--muted); cursor: pointer; }
+.ah-fact.is-empty:hover { border-color: var(--accent); color: var(--accent); }
+.ah-fact.is-empty i { font-style: normal; opacity: .8; }
+.ah-fact.is-range { border-color: transparent; background: transparent; padding-left: 2px; color: var(--muted); }
+.ah-sub { margin-top: 5px !important; font-size: 9.5px; color: var(--muted); }

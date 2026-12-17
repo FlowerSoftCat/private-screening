@@ -1,6 +1,6 @@
-import { computed, reactive, ref, shallowRef } from "vue";
+import { computed, reactive, ref, shallowRef, watch } from "vue";
 import type { Author, HistoryEntry, Library, SortKey, ViewId, Work } from "./types";
-import { apiBase, getSettings, loadLibrary, mediaUrl, openUrl, reloadLibrary, thumbUrl } from "./api";
+import { apiBase, getSettings, loadLibrary, mediaUrl, openInAppBrowser, reloadLibrary, thumbUrl } from "./api";
 import { manage } from "./manage";
 import { authorInitial, sortWorks } from "./format";
 import { HISTORY_LIMIT, history, recordHistory } from "./history";
@@ -42,8 +42,8 @@ export * from "./accents";
 
 export * from "./keymap";
 
-export function actionKeyLabel(action: KeyAction): string {
-  const keys = ui.keymap[action] || [];
+export function actionKeyLabel(action: KeyAction, target: typeof ui = ui): string {
+  const keys = target.keymap[action] || [];
   return keys.length ? keys.map(keyLabel).join(" / ") : "未绑定";
 }
 
@@ -61,19 +61,19 @@ export function cancelKeyCapture() {
   keyCaptureActive.value = false;
 }
 
-export function assignKey(action: KeyAction, slot: number, rawKey: string) {
+export function assignKey(action: KeyAction, slot: number, rawKey: string, target: typeof ui = ui) {
   const key = normalizeKeyToken(rawKey);
   if (!key) return;
   const scope = KEY_ACTIONS.find((a) => a.id === action)?.scope ?? "player";
   for (const def of KEY_ACTIONS) {
     if (def.id === action || def.scope !== scope) continue;
-    ui.keymap[def.id] = (ui.keymap[def.id] || []).filter((k) => k !== key);
+    target.keymap[def.id] = (target.keymap[def.id] || []).filter((k) => k !== key);
   }
-  const list = (ui.keymap[action] || []).slice();
+  const list = (target.keymap[action] || []).slice();
   const existing = list.indexOf(key);
   if (existing >= 0 && existing !== slot) list.splice(existing, 1);
   list[slot] = key;
-  ui.keymap[action] = [...new Set(list.filter(Boolean))];
+  target.keymap[action] = [...new Set(list.filter(Boolean))];
   cancelKeyCapture();
 }
 
@@ -82,19 +82,19 @@ export function addKey(action: KeyAction) {
   startKeyCapture(action, list.length);
 }
 
-export function removeKey(action: KeyAction, slot: number) {
+export function removeKey(action: KeyAction, slot: number, target: typeof ui = ui) {
   const def = KEY_ACTIONS.find((a) => a.id === action);
-  const list = (ui.keymap[action] || []).slice();
+  const list = (target.keymap[action] || []).slice();
   if (def?.required && list.length <= 1) {
     toast("“" + (def?.label || "该操作") + "”至少保留一个按键", "error");
     return;
   }
   list.splice(slot, 1);
-  ui.keymap[action] = list;
+  target.keymap[action] = list;
 }
 
-export function resetKeymap() {
-  ui.keymap = normalizeKeymap(DEFAULT_KEYMAP);
+export function resetKeymap(target: typeof ui = ui) {
+  target.keymap = normalizeKeymap(DEFAULT_KEYMAP);
   cancelKeyCapture();
 }
 
@@ -128,6 +128,40 @@ export function closeWorkManage() {
 }
 
 /** 顶部居中的 Message 条（与右下 Toast 分工：重要结果用 Message，轻提示用 Toast）。 */
+/** 全局操作进度：删除、编辑、导入、清理等耗时操作都显示这个弹窗。 */
+export const operation = reactive({
+  active: false,
+  title: "",
+  detail: "",
+  progress: 0
+});
+let operationStartedAt = 0;
+let operationToken = 0;
+export function beginOperation(title: string, detail = "正在处理，请稍候…", progress = 0) {
+  operationToken += 1;
+  operationStartedAt = Date.now();
+  operation.active = true;
+  operation.title = title;
+  operation.detail = detail;
+  operation.progress = progress;
+}
+export function updateOperation(detail?: string, progress?: number) {
+  if (detail !== undefined) operation.detail = detail;
+  if (progress !== undefined) operation.progress = progress;
+}
+export function endOperation() {
+  const token = operationToken;
+  // 快速操作也至少显示 420ms，避免弹窗一闪而过像没反应。
+  const wait = Math.max(0, 420 - (Date.now() - operationStartedAt));
+  const settle = () => {
+    if (operationToken !== token) return;
+    operation.active = false;
+    operation.progress = 0;
+  };
+  if (wait > 0) window.setTimeout(settle, wait);
+  else settle();
+}
+
 export const shortcutsOpen = ref(false);
 export function openShortcuts() { shortcutsOpen.value = true; closeContext(); }
 export function closeShortcuts() { shortcutsOpen.value = false; }
@@ -138,7 +172,47 @@ export function closeShortcuts() { shortcutsOpen.value = false; }
  * 写操作完成后刷新：data.json 类改动 reload 即可；动过磁盘文件（改名/删除/导入/归档）
  * 需要先让 Rust 重扫媒体目录（清空扫描缓存），再 reload。
  */
-export async function refreshAfterWrite(rescan = false) {
+export const refreshingLibrary = ref(false);
+export const libraryRevision = ref(0);
+
+/** 快速置顶作品：作品卡/详情/快捷键共用。先乐观更新，再写库刷新。 */
+export async function toggleWorkPin(work: Work): Promise<boolean> {
+  const wasPinned = Number(work.pinnedAt) > 0;
+  const next = !wasPinned;
+  work.pinnedAt = next ? Date.now() : null;
+  try {
+    const r = await manage.setWorkPin(work.rel, next);
+    if (r && r.ok === false) throw new Error(r.reason || "设置作品置顶失败");
+    toast(next ? "已置顶作品" : "已取消作品置顶", "ok");
+    await refreshAfterWrite(false, false);
+    return next;
+  } catch (e) {
+    work.pinnedAt = wasPinned ? Date.now() : null;
+    toast(e instanceof Error ? e.message : String(e), "error");
+    return wasPinned;
+  }
+}
+
+/** 快速置顶作者：作者卡/作者页/快捷键共用。 */
+export async function toggleAuthorPin(author: Author): Promise<boolean> {
+  const next = !author.pinned;
+  author.pinned = next;
+  try {
+    const r = await manage.setAuthorPin(author.id, next);
+    if (r && r.ok === false) throw new Error(r.reason || "设置作者置顶失败");
+    toast(next ? "已置顶作者《" + author.name + "》" : "已取消作者置顶", "ok");
+    await refreshAfterWrite(false, false);
+    return next;
+  } catch (e) {
+    author.pinned = !next;
+    toast(e instanceof Error ? e.message : String(e), "error");
+    return !next;
+  }
+}
+
+export async function refreshAfterWrite(rescan = false, notify = true): Promise<boolean> {
+  if (refreshingLibrary.value) return false;
+  refreshingLibrary.value = true;
   try {
     if (rescan) {
       const r = await manage.rescan();
@@ -148,8 +222,14 @@ export async function refreshAfterWrite(rescan = false) {
     const lib = await loadLibrary();
     library.value = lib;
     settingsInfo.value = { ...settingsInfo.value, libraryRoot: lib.root };
+    libraryRevision.value += 1;
+    if (notify) toast(rescan ? "已重新扫描并刷新作品库" : "作品库已刷新", "ok");
+    return true;
   } catch (e) {
     toast(errorText(e), "error");
+    return false;
+  } finally {
+    refreshingLibrary.value = false;
   }
 }
 
@@ -257,6 +337,14 @@ export const searching = computed(() => query.value.trim().length > 0);
 /** 搜索框展开状态：跨页面/搜索清空后保持，不因 BrowseView 重新挂载而折叠。 */
 export const searchOpen = ref(false);
 
+/** 作者主页的日期筛选：纯内存状态，不写 localStorage；离开作者页/换作者即重置。 */
+export const authorDateYear = ref(0);
+export const authorDateMonth = ref(0);
+watch([view, authorName], () => {
+  authorDateYear.value = 0;
+  authorDateMonth.value = 0;
+});
+
 export const boardTitle = computed(() => {
   if (boardId.value === "all") return "全部作品";
   return shelfMap.value.get(boardId.value) || "板块";
@@ -273,17 +361,37 @@ export const browseWorks = computed<Work[]>(() => {
   } else {
     list = works.value;
   }
-  if (ui.kind !== "all") list = list.filter((w) => w.kind === ui.kind);
-  const sorted = sortWorks(list, ui.sort);
-  // 作者主页：置顶作品始终排在最前，其余保持当前排序。
   if (view.value === "author") {
-    sorted.sort((a, b) => (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0));
+    // 作者主页：日期筛选 + 固定按作品日期从新到旧；不跟随全局排序切换。
+    const y = Number(authorDateYear.value) || 0;
+    const m = Number(authorDateMonth.value) || 0;
+    if (y) list = list.filter((w) => (w.date || "").slice(0, 4) === String(y));
+    if (y && m) list = list.filter((w) => Number((w.date || "").slice(5, 7)) === m);
   }
-  return sorted;
+  if (ui.kind !== "all") list = list.filter((w) => w.kind === ui.kind);
+  if (view.value === "author") {
+    const sorted = sortWorks(list, "date_desc");
+    // 置顶作品始终排在最前，其余按拍摄日期从新到旧。
+    sorted.sort((a, b) => (Number(b.pinnedAt) || 0) - (Number(a.pinnedAt) || 0));
+    return sorted;
+  }
+  return sortWorks(list, ui.sort);
 });
 
 export const searchSorted = computed(() => {
   let list = searchResults.value;
+  // 搜索要服从当前页面作用域：作者主页只搜该作者，单片页只搜单片，具体板块只搜该板块。
+  if (view.value === "author") {
+    list = list.filter((w) => w.authorName === authorName.value);
+    const y = Number(authorDateYear.value) || 0;
+    const m = Number(authorDateMonth.value) || 0;
+    if (y) list = list.filter((w) => (w.date || "").slice(0, 4) === String(y));
+    if (y && m) list = list.filter((w) => Number((w.date || "").slice(5, 7)) === m);
+  } else if (view.value === "singles") {
+    list = list.filter((w) => (authorCounts.value.get(w.authorName) ?? 0) === 1);
+  } else if (view.value === "board" && boardId.value !== "all") {
+    list = list.filter((w) => w.shelves.includes(boardId.value));
+  }
   if (ui.kind !== "all") list = list.filter((w) => w.kind === ui.kind);
   return list;
 });
@@ -301,7 +409,9 @@ export const selectedWork = computed<Work | null>(() => {
 
 export const filteredAuthors = computed<Author[]>(() => {
   const q = query.value.trim().toLowerCase();
-  let list = multiAuthors.value;
+  // 作者列表包含只有 1 件作品的作者；以前只列多片作者，数字/符号作者
+  // （例如「187」）会被塞进单片页，作者列表和搜索都找不到。
+  let list = authors.value;
   if (q) list = list.filter((a) => a.name.toLowerCase().includes(q));
   const coll = new Intl.Collator("zh-Hans-CN", { sensitivity: "base", numeric: true });
   const byName = (a: Author, b: Author) => coll.compare(a.name, b.name);
@@ -416,13 +526,31 @@ export const playerWork = computed<Work | null>(() => {
   return works.value.find((w) => w.id === id) || null;
 });
 
+const VIDEO_FILE_RE = /\.(mp4|mov|m4v|webm|mkv|avi|flv|wmv|ts|3gp)$/i;
+const IMAGE_FILE_RE = /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i;
+function defaultFileIndex(w: Work | null | undefined): number {
+  if (!w?.files?.length) return 0;
+  // 实况作品常见「一张封面 + 一段视频」；默认起播必须是视频，
+  // 否则播放器会把封面图当视频解码，直接报“文件无法解码”。
+  if (w.kind === "live" || w.kind === "video") {
+    const i = w.files.findIndex((f) => VIDEO_FILE_RE.test(f.name));
+    if (i >= 0) return i;
+  }
+  if (w.kind === "image") {
+    const i = w.files.findIndex((f) => IMAGE_FILE_RE.test(f.name));
+    if (i >= 0) return i;
+  }
+  return 0;
+}
+
 export function play(workOrId: Work | string, list?: Work[]) {
   const id = typeof workOrId === "string" ? workOrId : workOrId.id;
   const ids = list?.length ? list.map((w) => w.id) : (visibleWorks.value.length ? visibleWorks.value.map((w) => w.id) : [id]);
   const index = Math.max(0, ids.indexOf(id));
   player.ids = ids;
   player.index = index;
-  player.fileIndex = 0;
+  const target = typeof workOrId === "string" ? works.value.find((w) => w.id === id) : workOrId;
+  player.fileIndex = defaultFileIndex(target);
   player.open = true;
   recordHistory(id);
   closeDetail();
@@ -433,7 +561,7 @@ export function playerNext(delta: number): boolean {
   const target = player.index + delta;
   if (target < 0 || target >= player.ids.length) return false;
   player.index = target;
-  player.fileIndex = 0;
+  player.fileIndex = defaultFileIndex(works.value.find((w) => w.id === player.ids[target]));
   recordHistory(player.ids[target]);
   return true;
 }
@@ -472,23 +600,24 @@ export async function boot() {
   }
 }
 
-export async function refreshLibrary() {
+export async function refreshLibrary(silent = false): Promise<boolean> {
   try {
     await reloadLibrary();
     const lib = await loadLibrary();
     library.value = lib;
     settingsInfo.value = { ...settingsInfo.value, libraryRoot: lib.root };
-    toast("作品库已重新载入", "ok");
+    if (!silent) toast("作品库已重新载入", "ok");
+    return true;
   } catch (e) {
     toast(errorText(e), "error");
+    return false;
   }
 }
 
-/** 打开外链的统一封装：错误走现有 toast，不静默失败。 */
+/** 打开外链的统一封装：在客户端的内置浏览器窗口里打开，错误走现有 toast。 */
 export async function openExternal(url: string): Promise<void> {
   try {
-    const browser = ui.browserMode === "custom" && ui.browserPath.trim() ? ui.browserPath.trim() : undefined;
-    await openUrl(url, browser);
+    await openInAppBrowser(url);
   } catch (e) {
     toast(errorText(e), "error");
   }

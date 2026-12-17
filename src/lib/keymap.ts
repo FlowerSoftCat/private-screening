@@ -6,6 +6,7 @@ export type KeyAction =
   | "seekBack"
   | "seekForward"
   | "togglePlay"
+  | "removeFavorite"
   | "filePrev"
   | "fileNext"
   | "closePlayer"
@@ -16,6 +17,8 @@ export type KeyAction =
   | "toggleImmersive"
   | "playerFullscreen"
   | "clientFullscreen"
+  | "importWorks"
+  | "togglePin"
   | "shortcutHelp";
 
 export type KeyScope = "player" | "global";
@@ -35,6 +38,7 @@ export const KEY_ACTIONS: KeyActionDef[] = [
   { id: "seekBack", label: "后退", hint: "播放器内后退，步长可在下方设置", scope: "player", required: true },
   { id: "seekForward", label: "前进", hint: "播放器内前进，步长可在下方设置", scope: "player", required: true },
   { id: "togglePlay", label: "播放 / 暂停", hint: "播放器内切换播放状态", scope: "player", required: true },
+  { id: "removeFavorite", label: "我的喜欢（收藏 / 取消）", hint: "未收藏则添加到「我的喜欢」，已收藏则取消；播放器内生效", scope: "player", required: false },
   { id: "filePrev", label: "上一个文件", hint: "同一作品有多个文件时向前切换", scope: "player", required: false },
   { id: "fileNext", label: "下一个文件", hint: "同一作品有多个文件时向后切换", scope: "player", required: false },
   { id: "closePlayer", label: "关闭播放器", hint: "退出影院播放，回到浏览界面", scope: "player", required: true },
@@ -45,6 +49,8 @@ export const KEY_ACTIONS: KeyActionDef[] = [
   { id: "toggleImmersive", label: "沉浸模式", hint: "隐藏全部控件，只保留作品；再按一次恢复", scope: "player", required: false },
   { id: "playerFullscreen", label: "客户端最大化 / 还原", hint: "等同右上角最大化按钮；保留任务栏，F10", scope: "global", required: false },
   { id: "clientFullscreen", label: "网页全屏（F11）", hint: "铺满屏幕并隐藏任务栏，全局生效", scope: "global", required: false },
+  { id: "importWorks", label: "导入作品", hint: "打开导入窗口，选择媒体文件夹导入作品", scope: "global", required: false },
+  { id: "togglePin", label: "快速置顶 / 取消置顶", hint: "作者页置顶当前作者；其他页面置顶当前作品/播放中的作品；再按取消", scope: "global", required: false },
   { id: "shortcutHelp", label: "快捷键说明", hint: "弹出全部快捷键及作用（可改键）", scope: "global", required: false }
 ];
 
@@ -54,6 +60,7 @@ export const DEFAULT_KEYMAP: KeyMap = {
   seekBack: ["a", "ArrowLeft"],
   seekForward: ["d", "ArrowRight"],
   togglePlay: [" ", "Enter"],
+  removeFavorite: ["z"],
   filePrev: ["["],
   fileNext: ["]"],
   closePlayer: ["Escape"],
@@ -64,6 +71,8 @@ export const DEFAULT_KEYMAP: KeyMap = {
   toggleImmersive: ["i"],
   playerFullscreen: ["F10"],
   clientFullscreen: ["F11"],
+  importWorks: ["Mod+i"],
+  togglePin: ["p"],
   shortcutHelp: ["?"]
 };
 

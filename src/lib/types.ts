@@ -5,6 +5,14 @@ export interface FileInfo {
   size: number;
 }
 
+export interface WorkAudio {
+  file?: string;
+  title?: string;
+  kind?: string;
+  lib?: boolean;
+  ref?: string;
+}
+
 export interface Work {
   id: string;
   authorId: string;
@@ -26,6 +34,11 @@ export interface Work {
   added: number | null;
   /** 作品级置顶时间戳（毫秒），来自 work.json 的 pinnedAt。 */
   pinnedAt?: number | null;
+  /** 已永久移除视频音轨（work.json 的 audioRemoved）。 */
+  audioRemoved?: boolean;
+  /** 图文作品目录里附带的背景音轨（work.json 的 audio）。 */
+  audio?: WorkAudio[];
+  audioCount?: number;
   inOwnDir: boolean;
   hasMeta: boolean;
 }

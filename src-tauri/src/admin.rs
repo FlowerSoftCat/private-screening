@@ -191,6 +191,16 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 /// Windows 上资源管理器/下载器常给文件挂只读或系统位，这类文件 fs::remove_file
 /// 会直接 EPERM，但清属性后可以正常删除。
 #[cfg(target_os = "windows")]
+fn win_long_path(path: &Path) -> String {
+    let s = path.to_string_lossy().to_string();
+    if s.starts_with("\\\\?\\") || s.len() <= 240 {
+        s
+    } else {
+        format!("\\\\?\\{s}")
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn win32_delete(path: &Path) -> bool {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -198,7 +208,8 @@ fn win32_delete(path: &Path) -> bool {
     extern "system" {
         fn DeleteFileW(name: *const u16) -> i32;
     }
-    let wide: Vec<u16> = OsStr::new(path).encode_wide().chain(std::iter::once(0)).collect();
+    let long = win_long_path(path);
+    let wide: Vec<u16> = OsStr::new(&long).encode_wide().chain(std::iter::once(0)).collect();
     unsafe { DeleteFileW(wide.as_ptr()) != 0 }
 }
 
@@ -214,8 +225,10 @@ fn win32_move(src: &Path, dst: &Path) -> bool {
     }
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_COPY_ALLOWED: u32 = 0x2;
-    let f: Vec<u16> = OsStr::new(src).encode_wide().chain(std::iter::once(0)).collect();
-    let t: Vec<u16> = OsStr::new(dst).encode_wide().chain(std::iter::once(0)).collect();
+    let src_long = win_long_path(src);
+    let dst_long = win_long_path(dst);
+    let f: Vec<u16> = OsStr::new(&src_long).encode_wide().chain(std::iter::once(0)).collect();
+    let t: Vec<u16> = OsStr::new(&dst_long).encode_wide().chain(std::iter::once(0)).collect();
     unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING) != 0 }
 }
 
@@ -225,7 +238,7 @@ fn win32_move(src: &Path, dst: &Path) -> bool {
 fn shell_delete(path: &Path) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let p = path.to_string_lossy().replace('\'', "''");
+    let p = win_long_path(path).replace('\'', "''");
     let script = format!(
         "try {{ $f = Get-Item -LiteralPath '{p}' -Force; if ($f.IsReadOnly) {{ $f.IsReadOnly = $false }}; $f.Attributes = 'Normal'; Remove-Item -LiteralPath '{p}' -Force -Recurse -ErrorAction Stop; exit 0 }} catch {{ exit 1 }}"
     );
@@ -255,7 +268,7 @@ fn remove_source(src: &Path) -> std::io::Result<()> {
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = std::process::Command::new("attrib");
-        cmd.args(["-R", "-S", "-H"]).arg(src);
+        cmd.args(["-R", "-S", "-H"]).arg(win_long_path(src));
         cmd.creation_flags(0x0800_0000);
         let _ = cmd.status();
         if win32_delete(src) { return Ok(()); }
@@ -283,6 +296,9 @@ fn move_file_safe(src: &Path, dst: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         if win32_move(src, dst) { return Ok(()); }
+        // 某些网盘/OneDrive 占位文件对 MoveFileExW 返回拒绝，但资源管理器/ PowerShell
+        // 的 Move-Item 可以正常处理；这就是“手动剪切粘贴成功、程序移动失败”的差异。
+        if shell_move(src, dst) { return Ok(()); }
     }
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
@@ -305,6 +321,40 @@ fn move_file_safe(src: &Path, dst: &Path) -> Result<(), String> {
             }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn shell_move(src: &Path, dst: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let s = win_long_path(src).replace('\'', "''");
+    let d = win_long_path(dst).replace('\'', "''");
+    let script = format!(
+        "try {{ Move-Item -LiteralPath '{s}' -Destination '{d}' -Force -ErrorAction Stop; exit 0 }} catch {{ exit 1 }}"
+    );
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if cmd.status().map(|s| s.success()).unwrap_or(false) {
+        return true;
+    }
+    // 最后再走资源管理器同款 Shell.Application.MoveHere，专门处理网盘占位/长路径。
+    let src = win_long_path(src).replace('\'', "''");
+    let parent = dst.parent().map(win_long_path).unwrap_or_default().replace('\'', "''");
+    let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default().replace('\'', "''");
+    let com = format!(
+        "try {{ $shell = New-Object -ComObject Shell.Application; $dest = $shell.NameSpace('{parent}'); if (-not $dest) {{ exit 1 }}; $dest.MoveHere('{src}', 0); if (Test-Path -LiteralPath '{parent}\\{name}') {{ exit 0 }} }} catch {{ }}; exit 1"
+    );
+    let mut cmd2 = std::process::Command::new("powershell.exe");
+    cmd2.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &com])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    cmd2.status().map(|s| s.success()).unwrap_or(false)
 }
 
 fn move_dir_safe(src: &Path, dst: &Path) -> Result<(), String> {
@@ -1085,6 +1135,10 @@ pub(crate) fn create_base_work_meta(dir: &Path, base_name: &str, module: Value, 
         json!(if prev.get("caption").map(js_truthy).unwrap_or(false) { js_string(prev.get("caption").unwrap()) } else { caption.to_string() }),
     );
     meta.insert("files".into(), json!(names));
+    meta.insert(
+        "addedAt".into(),
+        prev.get("addedAt").cloned().unwrap_or_else(|| json!(now_ms() as f64)),
+    );
     meta.insert("audio".into(), Value::Array(alive));
     meta.insert(
         "shelves".into(),
@@ -3138,6 +3192,26 @@ fn collect_import_files(dir: &Path) -> Vec<ImportFile> {
     out
 }
 
+fn media_duplicate_key(name: &str, size: u64) -> String {
+    let mut stem = Path::new(name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    // 导入时遇到同名会自动加 " (2)" / " (3)"；二次导入仍应识别成同一件作品。
+    loop {
+        let Some(open) = stem.rfind(" (") else { break };
+        if !stem.ends_with(')') {
+            break;
+        }
+        let inside = &stem[open + 2..stem.len() - 1];
+        if inside.is_empty() || !inside.chars().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        stem.truncate(open);
+    }
+    format!("{}|{}", stem.to_lowercase(), size)
+}
+
 fn library_name_sizes(media: &Path) -> HashSet<String> {
     let plan = cached_plan(media);
     let mut set = HashSet::new();
@@ -3146,7 +3220,7 @@ fn library_name_sizes(media: &Path) -> HashSet<String> {
             for f in as_array(w.get("files")).cloned().unwrap_or_default() {
                 let name = value_str(Some(&f), "name");
                 let size = f.get("size").and_then(Value::as_u64).unwrap_or(0);
-                set.insert(format!("{name}|{size}"));
+                set.insert(media_duplicate_key(&name, size));
             }
         }
     }
@@ -3168,7 +3242,7 @@ fn import_preview(media: &Path, body: &[u8]) -> Outcome {
     let lib_names = library_name_sizes(media);
     let dup_hint = files
         .iter()
-        .filter(|f| lib_names.contains(&format!("{}|{}", f.name, f.size)))
+        .filter(|f| lib_names.contains(&media_duplicate_key(&f.name, f.size)))
         .count();
     let id_map = collect_author_id_map(&src_path, 3);
     let mut seen: Vec<(String, String, usize)> = Vec::new();
@@ -3239,6 +3313,7 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
     let src_path = PathBuf::from(&src);
     let mode = if str_field(&body, "mode") == "copy" { "copy" } else { "move" };
     let target = if str_field(&body, "target") == "raw" { "raw" } else { "archive" };
+    let skip_duplicates = body.get("skipDuplicates").and_then(Value::as_bool).unwrap_or(true);
     if !src_path.is_dir() {
         return fail(400, format!("源文件夹不存在：{src}"));
     }
@@ -3255,7 +3330,9 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
     let mut copied = 0usize;
     let mut renamed = 0usize;
     let mut failed = 0usize;
+    let mut skipped_duplicates = 0usize;
     let mut stuck: Vec<Value> = Vec::new();
+    let mut lib_dup_keys = library_name_sizes(media);
     let jobs = collect_import_files(&src_path);
     let total_files = jobs.len();
     // 用真实文件探测源目录可写性：目录级 create/delete 探测在部分受控目录会误报，
@@ -3274,6 +3351,7 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
     let src_author = resolve_source_author(media, &src_path);
     let mut landed_authors: Vec<String> = Vec::new();
     let mut landed_source: HashMap<String, String> = HashMap::new();
+    let mut landed_work_dirs: HashMap<PathBuf, String> = HashMap::new();
     let mut imported: Vec<String> = Vec::new();
     let mut unplaced: Vec<String> = Vec::new();
     // 本次真正搬出过文件的源目录（含祖先，止于源根）：空壳清理只在这些目录里进行。
@@ -3343,6 +3421,11 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
     }
 
     for job in &jobs {
+        let dup_key = media_duplicate_key(&job.name, job.size);
+        if skip_duplicates && lib_dup_keys.contains(&dup_key) {
+            skipped_duplicates += 1;
+            continue;
+        }
         let dest_dir = land_for(&job.rel);
         if bad_dirs.contains(&dest_dir) {
             failed += 1;
@@ -3390,8 +3473,15 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
         };
         match move_result {
             Ok(()) => {
+                lib_dup_keys.insert(dup_key);
                 if mode == "move" {
-                    moved += 1;
+                    // move_file_safe 在源文件被占用时会退化成复制并保留源文件；
+                    // 此时只能算“复制入库”，不能对用户谎称已移动。
+                    if src_abs.exists() {
+                        copied += 1;
+                    } else {
+                        moved += 1;
+                    }
                 } else {
                     copied += 1;
                 }
@@ -3445,6 +3535,18 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
                 {
                     unplaced.push(rel_landed.clone());
                 }
+                // 记下每个作品目录对应的源文件名：导入后要用它补建正确的 work.json，
+                // 否则身份牌会用“目录名”当核心名，作者/日期丢失，作者面板就看不到人。
+                let source_name = job.name.clone();
+                let source_parsed = parse_media_name(&source_name);
+                landed_work_dirs
+                    .entry(dest_dir.clone())
+                    .and_modify(|current| {
+                        if parse_media_name(current).is_none() && source_parsed.is_some() {
+                            *current = source_name.clone();
+                        }
+                    })
+                    .or_insert(source_name);
                 imported.push(rel_landed);
             }
             Err(e) => {
@@ -3452,6 +3554,30 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
                 details.push(format!("[失败] {}：{e}", job.name));
             }
         }
+    }
+
+    // 为每个新作品目录补/修身份牌：用源文件名解析作者、日期、标题、类型。
+    // 以前只靠后续扫描发现目录并补牌，核心名变成目录标题，author 为空，作者面板自然找不到人。
+    for (dir, source_name) in &landed_work_dirs {
+        let stem = Path::new(source_name)
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| source_name.clone());
+        let parsed = parse_media_name(source_name);
+        let parsed_author = parsed
+            .as_ref()
+            .map(|p| value_str(Some(p), "author"))
+            .unwrap_or_default();
+        let author = if !parsed_author.is_empty() {
+            parsed_author
+        } else {
+            src_author
+                .as_ref()
+                .map(|sa| value_str(Some(sa), "dir"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default()
+        };
+        let _ = create_base_work_meta(dir, &stem, neutral_module(), &author);
     }
 
     // 移动模式：对仍残留的源文件做一次集中重试（短暂占用/索引锁通常会在此释放）。
@@ -3467,11 +3593,25 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
                 }
             }
             let Some(path) = found else { still.push(s); continue };
-            if !path.exists() { moved += 1; continue; }
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            match remove_source(&path) {
-                Ok(()) => { moved += 1; }
-                Err(_) => still.push(s),
+            let mut deleted = false;
+            for attempt in 0..4 {
+                if !path.exists() {
+                    deleted = true;
+                    break;
+                }
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(120 + attempt as u64 * 220));
+                }
+                if remove_source(&path).is_ok() {
+                    deleted = true;
+                    break;
+                }
+            }
+            if deleted {
+                if copied > 0 { copied -= 1; }
+                moved += 1;
+            } else {
+                still.push(s);
             }
         }
         // 去掉重复计数：集中重试只是补删源文件，不改变已导入件数。
@@ -3547,7 +3687,13 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
                 match e.file_type() {
                     Ok(t) if t.is_dir() => walk_left(&e.path(), &r, out),
                     Ok(t) if t.is_file() => {
-                        if out.len() < 200 {
+                        let ext = Path::new(&name)
+                            .extension()
+                            .map(|x| x.to_string_lossy().to_lowercase())
+                            .unwrap_or_default();
+                        // 这里只列“非媒体文件”；媒体文件由 remainingSources 单独统计，
+                        // 不能把 .mp4 也标成“非媒体残留”误导用户。
+                        if !is_media_ext(&ext) && !is_attach_audio(&name) && out.len() < 200 {
                             out.push(r);
                         }
                     }
@@ -3676,7 +3822,7 @@ fn import_apply(root: &Path, media: &Path, body: &[u8]) -> Outcome {
     let stuck_count = stuck.len();
     handled(200, json!({
         "ok": true, "mode": mode, "target": target,
-        "moved": moved, "copied": copied, "renamed": renamed, "failed": failed, "created": created,
+        "moved": moved, "copied": copied, "renamed": renamed, "failed": failed, "skippedDuplicates": skipped_duplicates, "created": created,
         "removedEmptyDirs": removed_empty_dirs, "clearedStagingShells": cleared_staging_shells,
         "cleanedSourceMeta": cleaned_source_meta,
         "stuck": stuck.into_iter().take(20).collect::<Vec<_>>(), "stuckCount": stuck_count,

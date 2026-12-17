@@ -81,9 +81,9 @@ export const KIND_FILTERS = [
 ] as const;
 
 export const SORTS: Array<{ id: SortKey; label: string }> = [
-  { id: "date_desc", label: "最新日期" },
-  { id: "date_asc", label: "最早日期" },
-  { id: "added", label: "最近入库" },
+  { id: "date_desc", label: "最新拍摄日期" },
+  { id: "date_asc", label: "最早拍摄日期" },
+  { id: "added", label: "最近入库（加入时间）" },
   { id: "files", label: "文件数从多到少" },
   { id: "kind", label: "按类型" },
   { id: "title", label: "标题 A–Z" },

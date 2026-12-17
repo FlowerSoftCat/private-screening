@@ -616,7 +616,9 @@ async fn media(
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, len.to_string())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "public, max-age=3600");
+        // 媒体文件会被“去除背景音”等操作原地替换；不能给浏览器长缓存，
+        // 否则 reloadKey 变了也可能拿到旧的视频范围。本地文件直接 no-store。
+        .header(header::CACHE_CONTROL, "no-store");
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(
             header::CONTENT_RANGE,

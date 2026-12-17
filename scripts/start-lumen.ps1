@@ -11,6 +11,22 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+# 只保留一个客户端实例；避免重复启动/管理员与普通实例同时打开导致
+# Tauri dev 的 beforeDevCommand 被另一个实例的退出拖成非零。
+Get-Process private-screening -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 300
+# 清掉旧版脚本为绕开“路径含空格”而用 subst 建出的虚拟盘映射（例如 L: => 本项目）。
+# 现在改为普通目录做 CARGO_TARGET_DIR，不再创建任何盘符。
+foreach ($line in @(subst)) {
+    if ($line -match '^([A-Za-z]):\\: => (.+)$') {
+        $drive = $Matches[1]
+        $mappedPath = $Matches[2].TrimEnd([char]92)
+        if ($mappedPath -ieq $ProjectRoot.TrimEnd([char]92)) {
+            subst "${drive}:" /D | Out-Null
+            Write-Host "[private-screening] removed old subst mapping ${drive}: => $mappedPath"
+        }
+    }
+}
 $ReleaseDir = Join-Path $ProjectRoot "src-tauri\target\release"
 $ExePath = Join-Path $ReleaseDir "private-screening.exe"
 $LoaderPath = Join-Path $ReleaseDir "WebView2Loader.dll"
@@ -19,31 +35,6 @@ $VitePort = 5183
 function Stop-WithMessage([string]$Message) {
     Write-Host "[private-screening] ERROR: $Message" -ForegroundColor Red
     exit 1
-}
-
-# 复用已存在、且指向本项目的 subst 映射：避免每次启动都新占一个盘符，
-# 也避免 cargo 因为 target 路径字符串变化而整库重编译。
-function Find-ExistingMapping([string]$Target) {
-    $normalized = $Target.TrimEnd([char]92)
-    foreach ($line in @(subst)) {
-        if ($line -match '^([A-Za-z]):\\: => (.+)$') {
-            $drive = $Matches[1]
-            $path = $Matches[2].TrimEnd([char]92)
-            if ($path -ieq $normalized) { return $drive }
-        }
-    }
-    return $null
-}
-
-function Find-FreeDriveLetter {
-    $used = @()
-    foreach ($drive in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
-        $used += $drive.Name
-    }
-    foreach ($letter in @("L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W")) {
-        if ($used -notcontains $letter) { return $letter }
-    }
-    return $null
 }
 
 # 作品库路径现在优先在应用内设置（保存在运行目录 settings.json）。
@@ -89,8 +80,11 @@ if ($Dev) {
 
 $ResolvedLibraryRoot = if ($HasExplicitRoot) { (Resolve-Path -LiteralPath $LibraryRoot).Path } else { $null }
 $HasExplicitData = -not [string]::IsNullOrWhiteSpace($DataDir)
+# 关键：dev 的 WebView2 数据目录必须落在真实项目盘（通常是 D:），
+# 不能落在 subst 映射盘（例如 L:）。管理员启动时映射盘对 WebView2 不可写，
+# 会报“无法读取和写入其数据目录”。这里始终使用 $ProjectRoot 的绝对路径。
 $RuntimeDir = if (-not $HasExplicitData) {
-    $null
+    if ($Dev) { [IO.Path]::GetFullPath((Join-Path $ProjectRoot ".runtime")) } else { $null }
 } elseif ([IO.Path]::IsPathRooted($DataDir)) {
     [IO.Path]::GetFullPath($DataDir)
 } else {
@@ -158,7 +152,7 @@ try {
     if ($HasExplicitRoot) {
         $env:LUMEN_LIBRARY_ROOT = $ResolvedLibraryRoot
     }
-    if ($HasExplicitData) { $env:LUMEN_DATA_DIR = $RuntimeDir } else { Remove-Item Env:LUMEN_DATA_DIR -ErrorAction SilentlyContinue }
+    if ($RuntimeDir) { $env:LUMEN_DATA_DIR = $RuntimeDir } else { Remove-Item Env:LUMEN_DATA_DIR -ErrorAction SilentlyContinue }
     if ([string]::IsNullOrWhiteSpace($EffectiveWebViewArgs)) {
         [Environment]::SetEnvironmentVariable("LUMEN_WEBVIEW_ARGS", $null, "Process")
     } else {
@@ -167,33 +161,18 @@ try {
 
     if ($Dev) {
         # 前端改动只走 Vite HMR：保存即生效，不重新编译 Rust，也不重新打 release。
-        # 关键：Vite 从真实路径启动，只有 cargo 的 target 目录放到无空格的映射盘上。
-        # 早先整个进程 chdir 到 subst 盘，模块解析的 realpath 会把符号链接还原成真实 D:\ 路径，
-        # Vite 误判自己在被重启，陷入 "Failed to scan for dependencies" 循环；
-        # 而 Rust 的 windres 又处理不了带空格的 target 路径。两者拆开即可。
-        $MappedDrive = $null
+        # 项目路径含空格时 windres 处理 target 路径有问题：用系统盘上的普通目录做
+        # CARGO_TARGET_DIR，不再创建 subst 虚拟盘符（不写注册表，也不占盘符）。
         $TmpDir = Join-Path $ProjectRoot ".tmp"
         New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
         $OldCargoTargetDir = $env:CARGO_TARGET_DIR
-
-        if ($ProjectRoot -match "\s") {
-            $letter = Find-ExistingMapping $ProjectRoot
-            $CreatedMapping = $false
-            if (-not $letter) {
-                $letter = Find-FreeDriveLetter
-                if (-not $letter) {
-                    Stop-WithMessage "No free drive letter for space-free build path. Free one, or move the project to a path without spaces."
-                }
-                subst "${letter}:" $ProjectRoot | Out-Null
-                if ($LASTEXITCODE -ne 0) {
-                    Stop-WithMessage "subst ${letter}: '$ProjectRoot' failed."
-                }
-                $CreatedMapping = $true
-            }
-            $MappedDrive = "${letter}:"
-            $env:CARGO_TARGET_DIR = "$MappedDrive\src-tauri\target"
-            Write-Host "[private-screening] path mapping : $MappedDrive => $ProjectRoot (CARGO_TARGET_DIR only; Vite stays on the real path)"
+        $CargoTargetDir = Join-Path $env:LOCALAPPDATA "PrivateScreening\cargo-target"
+        if ($CargoTargetDir -match "\s") {
+            $CargoTargetDir = Join-Path $env:ProgramData "PrivateScreening\cargo-target"
         }
+        New-Item -ItemType Directory -Force -Path $CargoTargetDir | Out-Null
+        $env:CARGO_TARGET_DIR = $CargoTargetDir
+        Write-Host "[private-screening] cargo target : $CargoTargetDir"
 
         $env:TMP = $TmpDir
         $env:TEMP = $env:TMP
@@ -208,9 +187,6 @@ try {
                 Pop-Location
             }
         } finally {
-            if ($MappedDrive -and $CreatedMapping) {
-                subst "$MappedDrive" /d | Out-Null
-            }
             $env:CARGO_TARGET_DIR = $OldCargoTargetDir
         }
     } else {

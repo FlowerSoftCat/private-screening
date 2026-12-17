@@ -1,5 +1,5 @@
-import { computed, ref, watch } from "vue";
-import { mediaUrl, player, playerFile, playerWork, ui } from "./store";
+import { computed, nextTick, ref, watch } from "vue";
+import { mediaUrl, player, playerFile, playerWork, toast, ui } from "./store";
 import { coverUrl } from "./store";
 import { kindMeta } from "./format";
 
@@ -19,6 +19,25 @@ export function usePlayerMedia(options: { onEndedNext: () => void }) {
   let loadTimer = 0;
   let showLoadTimer = 0;
   let albumTimer = 0;
+  // 用户主动拖到/快进到最后时，不要像自然播完一样直接切下一个作品。
+  let userSoughtToEnd = false;
+  let lastEndHintAt = 0;
+
+  function noteSeekPosition(target: number, max: number) {
+    if (!Number.isFinite(max) || max <= 0) return;
+    const isLastFile = player.fileIndex >= Math.max(1, files.value.length) - 1;
+    if (target >= max - 0.3) {
+      // 只有当前作品最后一个文件拖到末尾才算“到作品末尾”。
+      // 前面还有文件时不能暂停，onEnded 会继续推进到下一个文件。
+      userSoughtToEnd = isLastFile;
+      if (isLastFile && Date.now() - lastEndHintAt > 1500) {
+        lastEndHintAt = Date.now();
+        toast("当前作品的最后一个媒体已到末尾；再快进会暂停", "info");
+      }
+    } else if (target < max - 0.6) {
+      userSoughtToEnd = false;
+    }
+  }
 
   const work = computed(() => playerWork.value);
   const files = computed(() => work.value?.files ?? []);
@@ -29,15 +48,50 @@ export function usePlayerMedia(options: { onEndedNext: () => void }) {
     const w = work.value;
     if (!w) return "";
     const f = activeFile.value;
-    if (!w.files.length || !f) return mediaUrl(w.rel);
-    if (w.rel && w.rel.endsWith(f.name)) return mediaUrl(w.rel);
-    const dir = w.rel.includes("/") ? w.rel.slice(0, w.rel.lastIndexOf("/") + 1) : "";
-    return mediaUrl(dir + f.name);
+    let raw = "";
+    if (!w.files.length || !f) raw = mediaUrl(w.rel);
+    else if (w.rel && w.rel.endsWith(f.name)) raw = mediaUrl(w.rel);
+    else {
+      const dir = w.rel.includes("/") ? w.rel.slice(0, w.rel.lastIndexOf("/") + 1) : "";
+      raw = mediaUrl(dir + f.name);
+    }
+    if (!raw) return "";
+    // 去掉音轨后文件内容变了，用 reloadKey 让浏览器重新请求，避免拿到缓存/失败响应。
+    return raw + (raw.includes("?") ? "&" : "?") + "v=" + reloadKey.value;
   });
   const ambientUrl = computed(() => (work.value ? coverUrl(work.value) : stageUrl.value));
-  const isVideo = computed(() => work.value?.kind === "video" || work.value?.kind === "live");
-  const isAudio = computed(() => work.value?.kind === "audio");
+  const activeIsVideoFile = computed(() => /\.(mp4|mov|m4v|webm|mkv|avi|flv|wmv|ts|3gp)$/i.test(activeFile.value?.name || ""));
+  const activeIsImageFile = computed(() => /\.(jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i.test(activeFile.value?.name || ""));
+  // 实况常由「视频 + 封面图」组成；切到封面图时必须用 img 渲染，
+  // 否则 <video> 会把 JPEG 当视频解码并报“无法解码”。
+  const isVideo = computed(() =>
+    activeIsVideoFile.value ||
+    (!!work.value && (work.value.kind === "video" || work.value.kind === "live") && !activeIsImageFile.value)
+  );
+  const isAudio = computed(() => work.value?.kind === "audio" && !activeIsImageFile.value);
   const hasTimeline = computed(() => isVideo.value || isAudio.value);
+  // 只有图文类作品有「背景音」；视频/实况走自身音轨或「去背景音」，两条路线互不混用。
+  const bgmTracks = computed(() => {
+    const w = work.value;
+    if (!w || (w.kind !== "gallery" && w.kind !== "image")) return [];
+    const dir = w.rel.includes("/") ? w.rel.slice(0, w.rel.lastIndexOf("/") + 1) : "";
+    return (w.audio || []).filter((a) => !!a?.file).map((a) => mediaUrl(dir + a.file));
+  });
+  const bgmUrl = computed(() => bgmTracks.value[0] || "");
+  const bgmEl = ref<HTMLAudioElement | null>(null);
+  function syncBgm() {
+    const el = bgmEl.value;
+    if (!el) return;
+    el.volume = volume.value;
+    el.muted = muted.value;
+    // 图文里的视频文件有自己的声音时，先让背景音让位；切回图片继续。
+    if (player.open && playing.value && bgmUrl.value && !isVideo.value) el.play().catch(() => {});
+    else el.pause();
+  }
+  watch([bgmUrl, playing, () => player.open, isVideo], () => { void nextTick(syncBgm); }, { flush: "post", immediate: true });
+  watch([volume, muted], () => {
+    if (bgmEl.value) { bgmEl.value.volume = volume.value; bgmEl.value.muted = muted.value; }
+  });
   const progress = computed(() => (duration.value > 0 ? Math.min(100, (current.value / duration.value) * 100) : 0));
   const imageProgress = ref(100);
 
@@ -46,6 +100,7 @@ export function usePlayerMedia(options: { onEndedNext: () => void }) {
     if (showLoadTimer) { window.clearTimeout(showLoadTimer); showLoadTimer = 0; }
   }
   function beginLoad() {
+    userSoughtToEnd = false;
     clearLoadTimer();
     stageLoading.value = true;
     showStageLoading.value = false;
@@ -121,14 +176,18 @@ export function usePlayerMedia(options: { onEndedNext: () => void }) {
   }
   function onSeek(e: Event) {
     const v = Number((e.target as HTMLInputElement).value);
+    const el = media.value;
+    const max = el && Number.isFinite(el.duration) ? el.duration : duration.value;
+    noteSeekPosition(v, max);
     current.value = v;
-    if (media.value) media.value.currentTime = v;
+    if (el) el.currentTime = v;
   }
   function seekBy(delta: number) {
     const el = media.value;
     if (!el) return;
     const max = Number.isFinite(el.duration) ? el.duration : 0;
     const v = Math.max(0, Math.min(max || el.currentTime + delta, el.currentTime + delta));
+    noteSeekPosition(v, max);
     el.currentTime = v;
     current.value = v;
   }
@@ -149,6 +208,17 @@ export function usePlayerMedia(options: { onEndedNext: () => void }) {
     options.onEndedNext();
   }
   function onEnded() {
+    const total = Math.max(1, files.value.length);
+    // 作品有多个媒体时，当前文件结束先推进到下一个文件；
+    // 只有真正的最后一个文件才可能暂停/跨作品。
+    if (player.fileIndex < total - 1) {
+      autoAdvanceFile();
+      return;
+    }
+    if (userSoughtToEnd) {
+      playing.value = false;
+      return;
+    }
     if (ui.autoplayNext) { autoAdvanceFile(); return; }
     const el = media.value;
     if (!el) { playing.value = false; return; }
@@ -196,7 +266,7 @@ export function usePlayerMedia(options: { onEndedNext: () => void }) {
   const fileProgress = computed(() => (isAlbum.value ? imageProgress.value : progress.value));
   return {
     media, playing, current, duration, volume, muted, portrait, stageLoading, stageError, reloadKey, imageProgress, fileProgress,
-    work, files, activeFile, kind, stageUrl, ambientUrl, isVideo, isAudio, hasTimeline, progress,
+    work, files, activeFile, kind, stageUrl, ambientUrl, isVideo, isAudio, hasTimeline, progress, bgmUrl, bgmEl,
     beginLoad, markReady, markError, retry, togglePlay, onLoaded, onImageLoad, onTime, onSeek, seekBy,
     onVolume, toggleMute, onEnded, clearLoadTimer, stopAlbumTimer, showStageLoading
   };

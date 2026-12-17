@@ -74,7 +74,7 @@ export const manage = {
   classifyApply: (groups?: Array<{ dir: string; core: string }>) => call<ManageResult>("api/classify/apply", json({ groups })),
 
   importPreview: (src: string) => call<ManageResult>("api/import/preview", json({ src })),
-  importApply: (src: string, mode: "copy" | "move", target?: string) => call<ManageResult>("api/import/apply", json({ src, mode, target })),
+  importApply: (src: string, mode: "copy" | "move", target?: string, skipDuplicates = true) => call<ManageResult>("api/import/apply", json({ src, mode, target, skipDuplicates })),
 
   dupList: () => call<ManageResult>("api/dups"),
   cleanDups: (rels: string[]) => call<ManageResult>("api/dups/clean", json({ rels })),

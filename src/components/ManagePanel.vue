@@ -1,14 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { X, Plus, Trash2, Save, RefreshCw, GripVertical, Pin, ChevronUp, ChevronDown, Link2, Unlink, Users, FolderInput, Layers, Upload, Copy } from "lucide-vue-next";
+import { X, Plus, Trash2, Save, RefreshCw, GripVertical, Pin, ChevronUp, ChevronDown, Link2, Unlink, Users, FolderInput, Layers, Upload, Copy, CheckCircle2, TriangleAlert } from "lucide-vue-next";
 import { manage } from "../lib/manage";
 import { buildIdentityArchive, thumbUrl as apiThumbUrl, thumbFile } from "../lib/api";
 import { pickFolder } from "../lib/folderPicker";
 import {
-  authors, closeManage, library, manageOpen, manageTab, refreshAfterWrite, revealPath, shelves, toast, ui, works
+  authors, beginOperation, closeManage, endOperation, library, manageOpen, manageTab, refreshAfterWrite, rememberImportPath, revealPath, shelves, toast, ui, works
 } from "../lib/store";
 
 const busy = ref("");
+const busyOperationDetail = ref("");
+watch(busy, (value) => {
+  if (value) beginOperation(value, busyOperationDetail.value || "正在处理，请稍候…");
+  else {
+    endOperation();
+    busyOperationDetail.value = "";
+  }
+});
 const tab = computed({
   get: () => manageTab.value,
   set: (v) => (manageTab.value = v)
@@ -169,7 +177,9 @@ function dropShelf(targetId: string) {
   const at = ids.indexOf(targetId);
   ids.splice(at < 0 ? ids.length : at, 0, dragId.value);
   dragId.value = "";
-  run("保存板块顺序", () => manage.reorderShelves(ids));
+  void run("保存板块顺序", () => manage.reorderShelves(ids)).then((r) => {
+    if (r !== null) toast("板块顺序已保存", "ok");
+  });
 }
 function moveShelf(id: string, delta: number) {
   const ids = shelves.value.map((s) => s.id);
@@ -177,7 +187,9 @@ function moveShelf(id: string, delta: number) {
   const j = i + delta;
   if (i < 0 || j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
-  run("保存板块顺序", () => manage.reorderShelves(ids));
+  void run("保存板块顺序", () => manage.reorderShelves(ids)).then((r) => {
+    if (r !== null) toast("板块顺序已保存", "ok");
+  });
 }
 
 /* ---------- 作者 ---------- */
@@ -223,32 +235,44 @@ async function saveAuthorName() {
   }
 }
 async function toggleAuthorPin(a: any) {
-  await run("作者置顶", () => manage.setAuthorPin(a.id, !a.pinned));
+  if ((await run("作者置顶", () => manage.setAuthorPin(a.id, !a.pinned))) !== null) {
+    toast(a.pinned ? "已取消置顶" : "已置顶", "ok");
+  }
 }
 async function mergeAuthors() {
   if (!mergeMain.value || !mergeAlt.value || mergeMain.value === mergeAlt.value) return;
-  await run("合并作者", () => manage.mergeAuthors(mergeMain.value, [mergeAlt.value]), true);
+  if ((await run("合并作者", () => manage.mergeAuthors(mergeMain.value, [mergeAlt.value]), true)) !== null) {
+    toast("作者已合并", "ok");
+  }
   await loadRegistry();
 }
 async function linkAlias() {
   if (!aliasMain.value || !aliasAlt.value || aliasMain.value === aliasAlt.value) return;
-  await run("关联小号", () => manage.linkAlias(aliasMain.value, aliasAlt.value));
+  if ((await run("关联小号", () => manage.linkAlias(aliasMain.value, aliasAlt.value))) !== null) {
+    toast("小号已关联", "ok");
+  }
   await loadRegistry();
 }
 async function unlinkAlias(id: string) {
-  await run("解除关联", () => manage.unlinkAlias(id));
+  if ((await run("解除关联", () => manage.unlinkAlias(id))) !== null) {
+    toast("已解除关联", "ok");
+  }
   await loadRegistry();
 }
 async function createGroup() {
   const name = groupName.value.trim();
   if (!name) return;
-  await run("新建作者分类", () => manage.authorGroups({ action: "create", name }));
+  if ((await run("新建作者分类", () => manage.authorGroups({ action: "create", name }))) !== null) {
+    toast("作者分类已创建", "ok");
+  }
   groupName.value = "";
   await loadRegistry();
 }
 async function assignGroup() {
   if (!groupAuthor.value) return;
-  await run("归类作者", () => manage.authorGroups({ action: "assign", authors: [groupAuthor.value], groupId: groupId.value }));
+  if ((await run("归类作者", () => manage.authorGroups({ action: "assign", authors: [groupAuthor.value], groupId: groupId.value }))) !== null) {
+    toast("作者已归类", "ok");
+  }
   await loadRegistry();
 }
 
@@ -264,44 +288,70 @@ async function scanArchive() {
   archive.value = await run("扫描归档", () => manage.scanArchive(true));
 }
 async function applyArchive() {
-  await run("按作者归档", () => manage.applyArchive(), true);
+  if ((await run("按作者归档", () => manage.applyArchive(), true)) !== null) {
+    toast("归档完成", "ok");
+  }
   archive.value = null;
 }
 async function cleanOrphans() {
-  await run("清理空壳", () => manage.cleanOrphans(), true);
+  if ((await run("清理空壳", () => manage.cleanOrphans(), true)) !== null) {
+    toast("空壳已清理", "ok");
+  }
 }
 async function scanClassify() {
   classify.value = await run("扫描归类", () => manage.classifyScan());
 }
 async function applyClassify() {
-  await run("执行归类", () => manage.classifyApply(), true);
+  if ((await run("执行归类", () => manage.classifyApply(), true)) !== null) {
+    toast("归类完成", "ok");
+  }
   classify.value = null;
 }
 
 /* ---------- 导入 ---------- */
-const importSrc = ref("");
+const importSrc = ref(ui.importRecentPaths?.[0] || ui.importDefaultPath || "");
 const importMode = ref<"copy" | "move">("move");
+const importSkipDuplicates = ref(true);
 const importPreview = ref<any>(null);
 const importResult = ref<any>(null);
 const importPreviewLoading = ref(false);
 const importPreviewError = ref("");
 const importThumbs = ref<Record<string, string | null>>({});
+let importThumbToken = 0;
+let importThumbsPromise: Promise<void> = Promise.resolve();
 function importThumbUrl(rel: string) { return apiThumbUrl(rel); }
 function thumbUrl(rel: string) { return apiThumbUrl(rel); }
 
 async function loadImportThumbs(files: any[]) {
+  const token = ++importThumbToken;
   importThumbs.value = {};
   const take = files.slice(0, 60);
   for (const f of take) {
+    if (token !== importThumbToken) return;
     if (!f.abs) continue;
     const url = await thumbFile(f.abs);
+    if (token !== importThumbToken) return;
     if (url) importThumbs.value = { ...importThumbs.value, [f.rel]: url };
   }
 }
 let importPreviewTimer = 0;
+function importPathName(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join(" / ") || path;
+}
+function useImportPath(path: string) {
+  importSrc.value = path;
+  importPreview.value = null;
+  importResult.value = null;
+  void previewImport();
+}
 async function chooseImportDir() {
-  const dir = await pickFolder("选择要导入的素材文件夹", importSrc.value || ui.importDefaultPath || "");
-  if (dir) importSrc.value = dir;
+  const start = importSrc.value.trim() || ui.importRecentPaths?.[0] || ui.importDefaultPath || "";
+  const dir = await pickFolder("选择要导入的素材文件夹", start);
+  if (dir) {
+    importSrc.value = dir;
+    rememberImportPath(dir);
+  }
 }
 function fmtBytes(n: number) {
   if (!n) return "0 B";
@@ -317,6 +367,16 @@ const importCount = computed(() => Number(importPreview.value?.count || 0));
 /** 预览网格只渲染前 36 个，避免 500 张图同时发请求。 */
 const importFiles = computed(() => (importPreview.value?.files || []).slice(0, 24));
 const importGridMore = computed(() => Math.max(0, importCount.value - importFiles.value.length));
+const importSuccessCount = computed(() => Number(importResult.value?.copied || 0) + Number(importResult.value?.moved || 0));
+const importHasIssues = computed(() => {
+  const r = importResult.value;
+  if (!r) return false;
+  return !!(r.failed || r.stuckCount || r.skippedDuplicates || r.unplaced?.length || (r.mode === "move" && (r.remainingSources || r.leftoverCount)));
+});
+const importModeText = computed(() => importResult.value?.mode === "move" ? "移动模式" : "复制模式");
+const importRemainingExtra = computed(() =>
+  Math.max(0, Number(importResult.value?.remainingSources || 0) - Number(importResult.value?.stuckCount || 0))
+);
 const isVideoName = (name: string) => /\.(mp4|mov|m4v|webm|mkv|avi|flv|wmv|ts|3gp)$/i.test(name || "");
 const importSize = computed(() => Number(importPreview.value?.totalBytes || 0));
 async function previewImport(silent = false) {
@@ -328,7 +388,9 @@ async function previewImport(silent = false) {
     const r = await manage.importPreview(src);
     if (r && (r as any).ok === false) throw new Error((r as any).reason || "预览失败");
     importPreview.value = r;
-    void loadImportThumbs(r?.files || []);
+    rememberImportPath(src);
+    importThumbsPromise = loadImportThumbs(r?.files || []);
+    void importThumbsPromise;
     if (!silent) toast("预览完成，请确认后导入", "info");
   } catch (e) {
     importPreview.value = null;
@@ -349,7 +411,11 @@ async function requestImport() {
     toast("当前文件夹没有可导入的媒体文件", "error");
     return;
   }
-  ask(`确认导入 ${importCount.value} 个文件（${importMode.value === "move" ? "移动" : "复制"}）？`, applyImport);
+  const dup = Number(importPreview.value?.dupHint || 0);
+  const dupText = dup > 0
+    ? `\n\n检测到 ${dup} 个文件在媒体库中已有同名同大小内容；${importSkipDuplicates.value ? "当前设置会跳过这些重复文件。" : "继续导入会保留两份并自动改名。"}可在「重复清理」里处理旧副本。`
+    : "";
+  ask(`确认导入 ${importCount.value} 个文件（${importMode.value === "move" ? "移动" : "复制"}）？${dupText}`, applyImport);
 }
 
 watch(importSrc, (value) => {
@@ -361,15 +427,30 @@ watch(importSrc, (value) => {
   importPreviewTimer = window.setTimeout(() => { if (!busy.value) void previewImport(true); }, 550);
 });
 
+async function revealSourceFolder() {
+  const path = importSrc.value.trim();
+  if (!path) return;
+  try { await revealPath(path); }
+  catch (e) { toast(e instanceof Error ? e.message : String(e), "error"); }
+}
+
 async function applyImport() {
   if (!importSrc.value.trim() || !importPreview.value || busy.value) return;
+  busyOperationDetail.value = "正在整理导入信息并释放预览缩略图…";
+  busy.value = "准备导入";
+  // 预览缩略图会用 ffmpeg 打开源文件；如果此时直接移动，源文件会被占用。
+  importThumbToken++;
+  try { await importThumbsPromise; } catch { /* ignore */ }
+  busyOperationDetail.value = "正在复制 / 移动文件，请稍候…";
   busy.value = "执行导入";
   try {
-    const result = await manage.importApply(importSrc.value.trim(), importMode.value);
+    const dupHint = Number(importPreview.value?.dupHint || 0);
+    const result = await manage.importApply(importSrc.value.trim(), importMode.value, undefined, importSkipDuplicates.value);
     if (result && (result as any).ok === false) throw new Error((result as any).reason || "导入失败");
     importResult.value = result;
     importPreview.value = null;
     toast(`导入完成：${result.copied ?? 0} 个复制，${result.moved ?? 0} 个移动，失败 ${result.failed ?? 0} 个`, result.failed ? "info" : "ok");
+    if (dupHint > 0 || result.skippedDuplicates) void scanDupsInBackground();
     // 先展示结果，再刷新列表；刷新失败不影响已经展示的导入计数。
     try { await refreshAfterWrite(true); } catch { /* 结果已保留 */ }
   } catch (e) {
@@ -381,24 +462,83 @@ async function applyImport() {
 
 /* ---------- 重复 ---------- */
 const dups = ref<any>(null);
+const selectedDupGroups = ref<Set<number>>(new Set());
+const dupGroups = computed(() => (dups.value?.groups || []).slice(0, 60));
+watch(dups, (value) => {
+  selectedDupGroups.value = new Set((value?.groups || []).map((_: any, i: number) => i));
+});
+function dupRel(f: any) { return typeof f === "string" ? f : f?.rel || ""; }
+function dupKeepIndex(g: any) {
+  const files = g?.files || [];
+  const keep = g?.keep || "";
+  const idx = files.findIndex((f: any) => dupRel(f) === keep);
+  return idx >= 0 ? idx : 0;
+}
+function dupName(rel: string) { return rel.split("/").pop() || rel; }
+function dupSelected(i: number | string) { return selectedDupGroups.value.has(Number(i)); }
+function toggleDupGroup(i: number | string) {
+  const idx = Number(i);
+  const next = new Set(selectedDupGroups.value);
+  if (next.has(idx)) next.delete(idx); else next.add(idx);
+  selectedDupGroups.value = next;
+}
+function selectAllDups(on: boolean) {
+  selectedDupGroups.value = on
+    ? new Set((dups.value?.groups || []).map((_: any, i: number) => i))
+    : new Set();
+}
 async function scanDups() {
+  busyOperationDetail.value = "正在计算文件指纹并生成缩略图…";
   dups.value = await run("扫描重复件", () => manage.dupList());
 }
+async function scanDupsInBackground() {
+  try {
+    const r = await manage.dupList();
+    if (r && (r as any).ok !== false) {
+      dups.value = r;
+      const count = (r.groups || []).length;
+      if (count > 0) toast("发现 " + count + " 组重复文件，可在重复清理里预览", "info");
+    }
+  } catch { /* 后台扫描失败不打断浏览 */ }
+}
 async function cleanDups() {
+  const groups: any[] = (dups.value?.groups || []).filter((_: any, i: number) => selectedDupGroups.value.has(i));
   const rels: string[] = [];
-  for (const g of dups.value?.groups || []) {
+  for (const g of groups) {
     const files = g.files || g.dups || [];
-    files.slice(1).forEach((f: any) => rels.push(f.rel || f));
+    const keep = dupRel(files[dupKeepIndex(g)]);
+    files.forEach((f: any) => {
+      const rel = dupRel(f);
+      if (rel && rel !== keep) rels.push(rel);
+    });
   }
-  if (!rels.length) return;
-  ask("将删除 " + rels.length + " 个重复文件（每组保留第一件，不可恢复），确认继续？", async () => {
-    await run("清理重复件", () => manage.cleanDups(rels), true);
-    dups.value = null;
-  });
+  if (!rels.length) {
+    toast("没有勾选要清理的重复组", "info");
+    return;
+  }
+  const preview = groups.slice(0, 5).map((g) => {
+    const files = g.files || [];
+    return "· " + dupName(dupRel(files[dupKeepIndex(g)]));
+  }).join("\n");
+  ask(
+    "将从 " + groups.length + " 组中删除 " + rels.length + " 个重复副本，每组保留 1 个原件；删除不可恢复。\n\n" + preview + (groups.length > 5 ? "\n…还有 " + (groups.length - 5) + " 组" : ""),
+    async () => {
+      busyOperationDetail.value = "正在删除选中的重复副本，请稍候…";
+      await run("清理重复件", () => manage.cleanDups(rels), true);
+      dups.value = null;
+    }
+  );
 }
 
 onMounted(loadRegistry);
-watch(manageOpen, (v) => { if (v) loadRegistry(); });
+watch(manageOpen, (v) => {
+  if (!v) return;
+  loadRegistry();
+  if (tab.value === "dups" && !dups.value) void scanDups();
+});
+watch(tab, (v) => {
+  if (v === "dups" && !dups.value && !busy.value) void scanDups();
+});
 </script>
 
 <template>
@@ -580,6 +720,17 @@ watch(manageOpen, (v) => { if (v) loadRegistry(); });
                   <input v-model="importSrc" class="lib-root-input" placeholder="素材文件夹绝对路径" />
                   <button class="btn btn-ghost btn-sm" @click="chooseImportDir">选择文件夹…</button>
                 </div>
+                <div v-if="ui.importRecentPaths.length" class="import-history">
+                  <span class="import-history-label">最近</span>
+                  <button
+                    v-for="p in ui.importRecentPaths"
+                    :key="p"
+                    type="button"
+                    class="import-history-chip"
+                    :title="p"
+                    @click="useImportPath(p)"
+                  >{{ importPathName(p) }}</button>
+                </div>
                 <div class="settings-hint">文件夹导入会递归扫描其中的图片、视频和实况文件；按文件名解析作者与作品名归档。</div>
                 <div v-if="importPreviewLoading" class="settings-hint import-loading"><RefreshCw :size="12" class="fp-spin" />正在读取目录并生成预览…</div>
                 <div v-else-if="importPreviewError" class="settings-hint is-error-text">{{ importPreviewError }}</div>
@@ -592,6 +743,7 @@ watch(manageOpen, (v) => { if (v) loadRegistry(); });
                   <button :class="{ 'is-on': importMode === 'move' }" @click="importMode = 'move'; importResult = null">移动进来（源目录文件会移走）</button>
                 </div>
                 <p class="settings-hint">复制：保留源文件。移动：导入成功后尝试从源目录移除；无法删除时会保留源文件并在结果中说明，不影响作品入库。</p>
+                <label class="import-skip"><input v-model="importSkipDuplicates" type="checkbox" /> 跳过媒体库已有的同名同大小文件（推荐，避免重复作品）</label>
                 <div class="mg-row">
                   <button class="btn btn-ghost btn-sm" :disabled="!importSrc.trim() || !importCount || !!busy" @click="previewImport()">预览并确认</button>
                   <button class="btn btn-primary btn-sm" :disabled="!importSrc.trim() || !!busy" @click="requestImport">开始导入</button>
@@ -605,7 +757,7 @@ watch(manageOpen, (v) => { if (v) loadRegistry(); });
                   <div><span>文件</span><b>{{ importCount }} 个 · {{ fmtBytes(importSize) }}</b></div>
                   <div><span>方式</span><b>{{ importMode === 'move' ? '移动（源文件会离开原目录）' : '复制（保留源文件）' }}</b></div>
                   <div><span>落点</span><b>按作者 / 作品名归档到媒体库</b></div>
-                  <div v-if="importPreview.dupHint"><span>媒体库同名同大小</span><b class="is-warn">{{ importPreview.dupHint }} 个，执行时自动加 (2)(3)，不会覆盖</b></div>
+                  <div v-if="importPreview.dupHint"><span>发现重复文件</span><b class="is-warn">{{ importPreview.dupHint }} 个媒体库已有同名同大小内容；{{ importSkipDuplicates ? "当前会跳过这些重复文件。" : "当前会保留两份并自动改名。" }}导入后可在「重复清理」里处理旧副本。</b></div>
                 </div>
                 <div v-if="importAuthors.length" class="import-authors">
                   <div class="settings-hint">识别到 {{ importAuthors.length }} 位作者：</div>
@@ -628,34 +780,88 @@ watch(manageOpen, (v) => { if (v) loadRegistry(); });
                       <small>{{ Math.max(1, Math.round((f.size || 0) / 1024)) }} KB</small>
                     </figcaption>
                   </figure>
-                  <p v-if="importGridMore" class="ig-more">另有 {{ importGridMore }} 个文件未展示，导入时会一并处理。</p>
                 </div>
               </section>
 
               <section v-if="importResult" class="settings-block import-result-card">
-                <div class="settings-label"><Save :size="14" />导入结果</div>
-                <div class="import-summary">
-                  <div><span>成功</span><b>{{ (importResult.copied || 0) + (importResult.moved || 0) }} 个文件</b></div>
-                  <div><span>复制 / 移动</span><b>{{ importResult.copied || 0 }} / {{ importResult.moved || 0 }}</b></div>
-                  <div v-if="importResult.renamed"><span>自动改名</span><b>{{ importResult.renamed }} 个</b></div>
-                  <div v-if="importResult.failed"><span>失败</span><b class="is-warn">{{ importResult.failed }} 个</b></div>
-                  <div v-if="importResult.stuckCount"><span>未能从源目录移除</span><b class="is-warn">{{ importResult.stuckCount }} 个（源文件保留）</b></div>
-                  <div v-if="importResult.unplaced?.length"><span>未识别作者</span><b class="is-warn">{{ importResult.unplaced.length }} 个，落在 _imports，需后续归类</b></div>
-                  <div v-if="importResult.idsWritten"><span>补全抖音号</span><b>{{ importResult.idsWritten }} 位作者</b></div>
-                  <div v-if="importResult.mode === 'move' && (importResult.remainingSources || 0) > 0"><span>源目录仍有媒体</span><b class="is-warn">{{ importResult.remainingSources }} 个（只读或被占用，已保留）</b></div>
-                  <div v-if="importResult.mode === 'move' && importResult.leftoverCount"><span>源目录残留文件</span><b class="is-warn">{{ importResult.leftoverCount }} 个非媒体文件（按设计不导入、不删除）</b></div>
-                  <div v-if="importResult.mode === 'move' && !importResult.remainingSources && !importResult.leftoverCount"><span>源目录</span><b>已清空（空文件夹已一并删除）</b></div>
+                <div class="import-result-hero">
+                  <div class="ir-hero-icon"><CheckCircle2 :size="22" /></div>
+                  <div>
+                    <div class="ir-kicker">IMPORT COMPLETE</div>
+                    <h3>导入完成：{{ importSuccessCount }} 个文件已入库</h3>
+                    <p>{{ importModeText }}。{{ importHasIssues ? "作品已经进来了，下面几项是源文件或作者信息需要你留意。" : "全部处理完成，没有需要你处理的事项。" }}</p>
+                  </div>
                 </div>
-                <div v-if="importResult.mode === 'move' && importResult.leftover?.length" class="settings-hint">
-                  <div class="settings-hint">保留的文件：</div>
-                  <div v-for="(f, i) in importResult.leftover.slice(0, 6)" :key="'lf-' + i" class="mg-line">· {{ f }}</div>
-                  <div v-if="importResult.leftoverCount > 6" class="mg-line">…另有 {{ importResult.leftoverCount - 6 }} 个</div>
-                  <button class="btn btn-ghost btn-sm" @click="revealPath(importSrc.trim())">打开源目录</button>
+
+                <div class="ir-stats">
+                  <div class="ir-stat"><b>{{ importSuccessCount }}</b><span>成功入库</span></div>
+                  <div class="ir-stat"><b>{{ importResult.copied || 0 }}</b><span>复制</span></div>
+                  <div class="ir-stat"><b>{{ importResult.moved || 0 }}</b><span>移动</span></div>
+                  <div v-if="importResult.renamed" class="ir-stat"><b>{{ importResult.renamed }}</b><span>自动改名</span></div>
+                  <div v-if="importResult.skippedDuplicates" class="ir-stat"><b>{{ importResult.skippedDuplicates }}</b><span>跳过重复</span></div>
                 </div>
-                <div v-if="importResult.details?.length" class="settings-hint">
-                  <div v-for="(line, i) in importResult.details.slice(0, 8)" :key="i" class="mg-line">· {{ line }}</div>
+
+                <div v-if="importHasIssues" class="ir-notices">
+                  <div v-if="importResult.skippedDuplicates" class="ir-notice is-info">
+                    <TriangleAlert :size="17" />
+                    <div>
+                      <b>{{ importResult.skippedDuplicates }} 个文件是媒体库已有的重复内容</b>
+                      <p>已按设置跳过，没有重复入库，也不会覆盖原作品。源文件保留在原文件夹，可在「重复清理」里整理旧副本。</p>
+                      <button class="btn btn-ghost btn-sm" @click="tab = 'dups'">打开重复清理</button>
+                    </div>
+                  </div>
+                  <div v-if="importResult.failed" class="ir-notice is-danger">
+                    <TriangleAlert :size="17" />
+                    <div>
+                      <b>{{ importResult.failed }} 个文件导入失败</b>
+                      <p>这些文件没有进入作品库，源文件仍在原文件夹。可以重新导入，技术原因可在下方展开查看。</p>
+                    </div>
+                  </div>
+                  <div v-if="importResult.stuckCount" class="ir-notice is-warn">
+                    <TriangleAlert :size="17" />
+                    <div>
+                      <b>{{ importResult.stuckCount }} 个文件没从原文件夹移走</b>
+                      <p>作品已经导入成功，但原文件还在，通常是被播放器、资源管理器占用，或文件夹只读。<b>不需要重做导入</b>，确认不再使用后可手动删除。</p>
+                    </div>
+                  </div>
+                  <div v-if="importResult.unplaced?.length" class="ir-notice is-info">
+                    <TriangleAlert :size="17" />
+                    <div>
+                      <b>{{ importResult.unplaced.length }} 个作品暂时没识别出作者</b>
+                      <p>它们已经放进作品库的 <code>_imports</code> 里，不影响播放。之后可以在作者管理或作品管理里补上作者。</p>
+                    </div>
+                  </div>
+                  <div v-if="importResult.mode === 'move' && importRemainingExtra > 0" class="ir-notice is-warn">
+                    <TriangleAlert :size="17" />
+                    <div>
+                      <b>源文件夹里还有 {{ importRemainingExtra }} 个媒体文件</b>
+                      <p>这些文件可能只读或正被占用，系统没有删除它们。作品导入结果不受影响。</p>
+                    </div>
+                  </div>
+                  <div v-if="importResult.mode === 'move' && importResult.leftoverCount" class="ir-notice is-info">
+                    <TriangleAlert :size="17" />
+                    <div>
+                      <b>源文件夹还有 {{ importResult.leftoverCount }} 个非媒体文件</b>
+                      <p>比如字幕、封面、说明文件。按设计不会导入，也不会删除，原样留在原文件夹。</p>
+                    </div>
+                  </div>
                 </div>
-                <button class="btn btn-ghost btn-sm" @click="importResult = null; importSrc = ''; importPreview = null">继续导入下一批</button>
+
+                <div v-if="importResult.mode === 'move' && importResult.leftover?.length" class="ir-leftover">
+                  <div class="ir-leftover-head">没有导入、但保留在原文件夹的文件</div>
+                  <div v-for="(f, i) in importResult.leftover.slice(0, 6)" :key="'lf-' + i" class="ir-file-line">{{ f }}</div>
+                  <div v-if="importResult.leftoverCount > 6" class="ir-file-line">…还有 {{ importResult.leftoverCount - 6 }} 个</div>
+                  <button class="btn btn-ghost btn-sm" @click="revealSourceFolder">打开源文件夹看看</button>
+                </div>
+
+                <details v-if="importResult.details?.length" class="ir-details">
+                  <summary>查看技术细节</summary>
+                  <div v-for="(line, i) in importResult.details.slice(0, 12)" :key="i" class="ir-file-line">{{ line }}</div>
+                </details>
+
+                <div class="ir-actions">
+                  <button class="btn btn-primary btn-sm" @click="importResult = null; importPreview = null">继续导入下一批</button>
+                </div>
               </section>
 
             </template>
@@ -663,34 +869,69 @@ watch(manageOpen, (v) => { if (v) loadRegistry(); });
             <!-- 重复 -->
             <template v-else-if="tab === 'dups'">
               <section class="settings-block">
-                <div class="settings-label"><RefreshCw :size="14" />按内容指纹查找重复</div>
+                <div class="settings-label"><RefreshCw :size="14" />重复文件自动扫描</div>
+                <p class="settings-hint">进入此页会自动扫描整个媒体库，按文件内容指纹识别重复件。下面会显示每一份的缩略图、路径和处理方式，确认后再清理。</p>
                 <div class="mg-row">
-                  <button class="btn btn-ghost btn-sm" :disabled="!!busy" @click="scanDups">扫描重复件</button>
-                  <button class="btn btn-primary btn-sm" :disabled="!!busy" @click="cleanDups">清理（每组保留第一件）</button>
+                  <button class="btn btn-ghost btn-sm" :disabled="!!busy" @click="scanDups">{{ dups ? "重新扫描" : "正在扫描…" }}</button>
+                  <button class="btn btn-ghost btn-sm" :disabled="!dups" @click="selectAllDups(true)">全选</button>
+                  <button class="btn btn-ghost btn-sm" :disabled="!dups" @click="selectAllDups(false)">全不选</button>
+                  <button class="btn btn-primary btn-sm" :disabled="!dups || !selectedDupGroups.size || !!busy" @click="cleanDups">清理选中的 {{ selectedDupGroups.size }} 组</button>
                 </div>
-                <div v-if="dups" class="settings-hint">
-                  重复组：{{ (dups.groups || []).length }} · 可回收：{{ dups.savedBytes ? Math.round(dups.savedBytes / 1048576) + " MB" : "—" }}
+                <div v-if="dups" class="dup-summary">
+                  <b>{{ (dups.groups || []).length }} 组重复</b>
+                  <span>已选 {{ selectedDupGroups.size }} 组</span>
+                  <span>可回收 {{ dups.savedBytes ? Math.round(dups.savedBytes / 1048576) + " MB" : "—" }}</span>
                 </div>
-                <div v-if="dups?.groups?.length" class="dup-grid">
-                  <article v-for="(g, i) in (dups.groups || []).slice(0, 12)" :key="'dg-' + i" class="dup-card">
-                    <div class="dup-stack">
-                      <img
-                        v-for="(f, j) in (g.files || []).slice(0, 3)"
+                <div v-if="busy && !dups" class="settings-hint">正在计算文件指纹，文件较多时会稍慢…</div>
+              </section>
+
+              <section v-if="dups?.groups?.length" class="settings-block">
+                <div class="settings-label"><Copy :size="14" />扫描结果预览（每组只保留一份原件）</div>
+                <div class="dup-groups">
+                  <article
+                    v-for="(g, i) in dupGroups"
+                    :key="'dg-' + i"
+                    class="dup-group"
+                    :class="{ 'is-selected': dupSelected(i) }"
+                  >
+                    <header class="dup-group-head">
+                      <label>
+                        <input type="checkbox" :checked="dupSelected(i)" @change="toggleDupGroup(i)" />
+                        <b>{{ dupName(dupRel((g.files || [])[dupKeepIndex(g)])) }}</b>
+                      </label>
+                      <span>{{ (g.files || []).length }} 份 · {{ g.size ? fmtBytes(g.size) : "" }}</span>
+                    </header>
+                    <div class="dup-file-list">
+                      <figure
+                        v-for="(f, j) in (g.files || [])"
                         :key="'df-' + j"
-                        :src="thumbUrl((f && f.rel) || f)"
-                        :alt="(f && f.rel) || f"
-                        loading="lazy"
-                        :class="{ 'is-keep': j === 0 }"
-                      />
-                    </div>
-                    <div class="dup-meta">
-                      <b>{{ (g.files || [])[0]?.rel?.split("/").pop() || (g.files || [])[0] || "重复文件" }}</b>
-                      <small>{{ (g.files || []).length }} 份 · 清理时保留第一件</small>
+                        class="dup-file"
+                        :class="{ 'is-keep': j === dupKeepIndex(g), 'is-delete': j !== dupKeepIndex(g) }"
+                      >
+                        <img :src="thumbUrl(dupRel(f))" :alt="dupName(dupRel(f))" loading="lazy" />
+                        <figcaption>
+                          <span class="dup-badge">{{ j === dupKeepIndex(g) ? "保留原件" : "将删除副本" }}</span>
+                          <b>{{ dupName(dupRel(f)) }}</b>
+                          <small>{{ f.size ? fmtBytes(f.size) : "" }}{{ f.hasMeta ? " · 有身份牌" : " · 无身份牌" }}</small>
+                          <small class="dup-rel">{{ dupRel(f) }}</small>
+                        </figcaption>
+                      </figure>
                     </div>
                   </article>
                 </div>
+                <p v-if="(dups.groups || []).length > 60" class="settings-hint">只展示前 60 组；清理时会处理所有已勾选的组。</p>
+              </section>
+
+              <section v-else-if="dups" class="settings-block">
+                <div class="settings-label"><CheckCircle2 :size="14" />没有发现重复文件</div>
+                <p class="settings-hint">当前媒体库没有内容指纹相同的重复件。</p>
               </section>
             </template>
+          </div>
+
+          <div v-if="busy" class="op-progress">
+            <div class="op-progress-label">{{ busy }}…</div>
+            <div class="op-progress-track"><i></i></div>
           </div>
 
           <footer class="settings-foot">

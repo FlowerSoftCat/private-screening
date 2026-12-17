@@ -1,5 +1,6 @@
 /** UI 偏好状态、归一化与持久化；与业务 store 解耦。 */
 import { computed, reactive, watch } from "vue";
+import type { InjectionKey } from "vue";
 import type { SortKey } from "./types";
 import { ACCENTS } from "./accents";
 import type { AccentId } from "./accents";
@@ -43,9 +44,17 @@ export const ui = reactive({
   browserPath: "",
   accent: "clay" as AccentId,
   statusStrip: true,
+  /** 每次启动后最大化窗口，保留底部任务栏（不是 F11 客户端全屏）。 */
+  maximizeOnStart: false,
   seekStep: 5,
   /** 总览页随机批次自动轮换间隔（秒）；0 = 不自动切换。 */
   overviewRotateSec: 45,
+  /** 总览页顶部横幅：是否显示 */
+  heroEnabled: true,
+  /** 总览页顶部标题；空 = 使用默认标题 */
+  heroTitle: "",
+  /** 总览页顶部说明；空 = 使用默认统计文案 */
+  heroIntro: "",
   // 播放器偏好（设置 → 播放与沉浸）
   startMuted: false,
   defaultVolume: 0.9,
@@ -57,8 +66,13 @@ export const ui = reactive({
   manageTabOrder: ["organize", "import", "dups"] as string[],
   /** 导入作品时文件夹浏览器的默认起点；空字符串表示系统下载目录 */
   importDefaultPath: "",
+  /** 最近使用过的导入路径，最新的在前；最多保留 8 条。 */
+  importRecentPaths: [] as string[],
   ...readJson(UI_KEY, {})
 });
+
+/** 设置面板里的草稿对象；所有控件先改草稿，点“应用/完成”后才写回 ui。 */
+export const SETTINGS_DRAFT_KEY: InjectionKey<typeof ui> = Symbol("settings-draft");
 
 normalizeColumns();
 normalizeColPresets();
@@ -78,6 +92,9 @@ ui.seekStep = Math.min(30, Math.max(2, Number(ui.seekStep) || 5));
   ui.overviewRotateSec = Number.isFinite(sec) && sec >= 0 && sec <= 600 ? Math.round(sec) : 45;
 }
 ui.keymap = normalizeKeymap(ui.keymap);
+ui.heroEnabled = ui.heroEnabled !== false;
+if (typeof ui.heroTitle !== "string") ui.heroTitle = "";
+if (typeof ui.heroIntro !== "string") ui.heroIntro = "";
 if (typeof ui.importDefaultPath !== "string") ui.importDefaultPath = "";
 {
   const n = Number(ui.overviewRotateSec);
@@ -106,19 +123,19 @@ function normalizeColPresets() {
   ui.colPresets = out;
 }
 
-export function setColumns(n: number) {
-  ui.columns = Number.isInteger(n) && n >= COL_MIN && n <= COL_MAX ? n : 0;
+export function setColumns(n: number, target: typeof ui = ui) {
+  target.columns = Number.isInteger(n) && n >= COL_MIN && n <= COL_MAX ? n : 0;
 }
 
-export function setDefaultSort(key: SortKey) {
+export function setDefaultSort(key: SortKey, target: typeof ui = ui) {
   if (!SORT_KEYS.includes(key)) return;
-  ui.defaultSort = key;
-  ui.sort = key;
+  target.defaultSort = key;
+  target.sort = key;
 }
 
-export function setAuthorSort(key: AuthorSortKey) {
+export function setAuthorSort(key: AuthorSortKey, target: typeof ui = ui) {
   if (!AUTHOR_SORT_KEYS.includes(key)) return;
-  ui.authorSort = key;
+  target.authorSort = key;
 }
 
 function normalizeAuthorGrid() {  const c = Number(ui.playerAuthorCols);
@@ -126,6 +143,14 @@ function normalizeAuthorGrid() {  const c = Number(ui.playerAuthorCols);
 }
 
 function normalizePlayerPrefs() {
+  const legacyStartFullscreen = (ui as typeof ui & { fullscreenOnStart?: boolean }).fullscreenOnStart === true;
+  ui.maximizeOnStart = ui.maximizeOnStart === true || legacyStartFullscreen;
+  const recent = Array.isArray(ui.importRecentPaths) ? ui.importRecentPaths : [];
+  ui.importRecentPaths = [...new Set(
+    recent
+      .map((p) => (typeof p === "string" ? p.trim() : ""))
+      .filter(Boolean)
+  )].slice(0, 8);
   ui.startMuted = ui.startMuted === true;
   ui.rememberImmersive = ui.rememberImmersive === true;
   ui.showCaption = ui.showCaption !== false;
@@ -134,22 +159,29 @@ function normalizePlayerPrefs() {
   ui.albumInterval = Number.isInteger(a) && a >= 2 && a <= 10 ? a : 4;
 }
 
-export function setPlayerAuthorCols(n: number) {
+export function setPlayerAuthorCols(n: number, target: typeof ui = ui) {
   const v = Number(n);
   if (!Number.isInteger(v) || v < PA_COL_MIN || v > PA_COL_MAX) return;
-  ui.playerAuthorCols = v;
+  target.playerAuthorCols = v;
 }
 
-export function setColPreset(index: number, n: number) {
+export function setColPreset(index: number, n: number, target: typeof ui = ui) {
   if (index < 0 || index > 2) return;
   const value = Number(n);
   if (!Number.isInteger(value) || value < COL_MIN || value > COL_MAX) return;
-  const next = ui.colPresets.slice();
+  const next = target.colPresets.slice();
   next[index] = value;
-  ui.colPresets = next;
+  target.colPresets = next;
 }
 
 export const accentTheme = computed(() => ACCENTS.find((a) => a.id === ui.accent) || ACCENTS[0]);
+
+/** 记录一次导入源目录，供文件夹选择器和“最近路径”使用。 */
+export function rememberImportPath(path: string) {
+  const p = path.trim();
+  if (!p) return;
+  ui.importRecentPaths = [p, ...ui.importRecentPaths.filter((x) => x !== p)].slice(0, 8);
+}
 
 
 export function persistUi() {

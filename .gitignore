@@ -38,3 +38,6 @@ Thumbs.db
 /data/
 /backup-before-import-*/
 /Private-Screening-backup-*/
+
+# 本地打包产物（安装包 / 绿色版 zip）
+/release/

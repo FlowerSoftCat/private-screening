@@ -37,6 +37,13 @@ pub struct Work {
     /// 作品级置顶时间戳（毫秒）；0/缺失 = 未置顶。写在作品自己的 work.json 的 pinnedAt。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<f64>,
+    /// 已永久移除视频音轨，写在 work.json 的 audioRemoved。
+    pub audio_removed: bool,
+    /// 图文作品目录内的背景音（file/title/kind）。
+    #[serde(default)]
+    pub audio: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub audio_count: usize,
     pub in_own_dir: bool,
     pub has_meta: bool,
 }
@@ -337,6 +344,10 @@ struct Meta {
     kind: String,
     #[serde(default)]
     pinned_at: Option<f64>,
+    #[serde(rename = "audioRemoved", default)]
+    audio_removed: bool,
+    #[serde(rename = "addedAt", default)]
+    added_at: Option<f64>,
     #[serde(default)]
     shelves: Vec<ShelfRef>,
     #[serde(default)]
@@ -621,8 +632,35 @@ pub fn load_at(root: &Path) -> Library {
                 .and_then(|m| m.module.as_ref())
                 .and_then(|m| m.category.clone())
                 .or_else(|| binding.and_then(|b| b.category_id.clone()));
+            // 图文作品（图集 / 单图）才能挂背景音；扫描作品目录里附件音频。
+            let audio: Vec<serde_json::Value> = if kind == "gallery" || kind == "image" {
+                let dir_abs = if w.dir.is_empty() { media.clone() } else { media.join(&w.dir) };
+                let body_names: Vec<String> = w.files.iter().map(|f| f.name.clone()).collect();
+                crate::plan::scan_attach_audio(&dir_abs, &body_names)
+            } else {
+                Vec::new()
+            };
+            let audio_count = audio.len();
             let added = binding
-                .and_then(|b| b.added.values().copied().reduce(f64::max));
+                .and_then(|b| b.added.values().copied().reduce(f64::max))
+                .or_else(|| meta.and_then(|m| m.added_at))
+                .or_else(|| {
+                    // 老作品没有 addedAt：用第一份媒体文件的修改时间近似，
+                    // 避免“最近入库”把它们全部排到 0。
+                    let f = w.files.first()?;
+                    let abs = if w.dir.is_empty() {
+                        media.join(&f.name)
+                    } else {
+                        media.join(&w.dir).join(&f.name)
+                    };
+                    std::fs::metadata(abs)
+                        .ok()?
+                        .modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_millis() as f64)
+                });
             let mut id = meta
                 .map(|m| m.id.clone())
                 .filter(|s| !s.is_empty())
@@ -645,9 +683,6 @@ pub fn load_at(root: &Path) -> Library {
             let size: u64 = files.iter().map(|f| f.size).sum();
             let author_id = format!("name:{author_name}");
             let pinned = pin_set.contains(&author_id);
-            author_cover
-                .entry(author_name.clone())
-                .or_insert_with(|| cover_rel.clone());
             works.push(Work {
                 id,
                 author_id,
@@ -668,6 +703,9 @@ pub fn load_at(root: &Path) -> Library {
                 pinned,
                 added,
                 pinned_at: meta.and_then(|m| m.pinned_at),
+                audio_removed: meta.map(|m| m.audio_removed).unwrap_or(false),
+                audio,
+                audio_count,
                 in_own_dir: w.in_own_dir,
                 has_meta: w.has_meta,
             });
@@ -680,6 +718,16 @@ pub fn load_at(root: &Path) -> Library {
             .then_with(|| b.time.cmp(&a.time))
             .then_with(|| a.title.cmp(&b.title))
     });
+
+    // 作者面板封面取该作者「最新作品」的封面（按作品日期 + 时间），不再取遍历到的第一件。
+    // works 已按日期从新到旧排序，所以每位作者第一次出现就是最新作品。
+    for w in &works {
+        if !w.cover_rel.is_empty() {
+            author_cover
+                .entry(w.author_name.clone())
+                .or_insert_with(|| w.cover_rel.clone());
+        }
+    }
 
     let mut author_counts: HashMap<String, usize> = HashMap::new();
     let mut author_latest: HashMap<String, String> = HashMap::new();

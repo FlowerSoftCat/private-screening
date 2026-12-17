@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
-  ChevronLeft, ChevronRight, Images, Info, LayoutGrid, Library,
+  ChevronLeft, ChevronRight, FolderPlus, Images, Info, LayoutGrid, Library,
   LibraryBig, RefreshCw, Settings, Shuffle, UserRound, Users
 } from "lucide-vue-next";
 import {
-  boardId, go, library, multiAuthors, openBoard, openManage, openSettings, play, shelves, singleWorks, ui, view, works
+  authors, boardId, go, library, openBoard, openManage, openSettings, play, refreshingLibrary, shelves, singleWorks, ui, view, works
 } from "../lib/store";
 import { manage } from "../lib/manage";
 import { refreshAfterWrite, toast } from "../lib/store";
@@ -180,7 +180,7 @@ function onBoardClick(id: string) {
           <Images :size="18" /><span class="side-label">全部作品</span>
         </button>
         <button type="button" class="side-item" :class="{ 'is-active': isActive('authors') }" title="作者" @click="onNav('authors')">
-          <Users :size="18" /><span class="side-label">作者</span><span class="side-count">{{ multiAuthors.length }}</span>
+          <Users :size="18" /><span class="side-label">作者</span><span class="side-count">{{ authors.length }}</span>
         </button>
         <button type="button" class="side-item" :class="{ 'is-active': isActive('singles') }" title="单片" @click="onNav('singles')">
           <UserRound :size="18" /><span class="side-label">单片</span><span class="side-count">{{ singleWorks.length }}</span>
@@ -222,11 +222,15 @@ function onBoardClick(id: string) {
           <span>常用</span><span class="side-sec-hint">快捷键</span>
         </div>
         <div v-else class="side-sec-line"></div>
+        <button type="button" class="side-quick" title="导入作品（Ctrl/⌘ I）" @click="openManage('import')">
+          <FolderPlus :size="15" /><span class="side-label">导入作品</span>
+        </button>
         <button type="button" class="side-quick" title="随机播放一件作品" @click="playRandom">
           <Shuffle :size="15" /><span class="side-label">随机播放</span>
         </button>
-        <button type="button" class="side-quick" title="刷新作品库" @click="refreshAfterWrite(false)">
-          <RefreshCw :size="15" /><span class="side-label">刷新作品库</span>
+        <button type="button" class="side-quick" title="重新扫描并刷新作品库" :disabled="refreshingLibrary" @click="refreshAfterWrite(true)">
+          <RefreshCw :size="15" :class="{ 'fp-spin': refreshingLibrary }" />
+          <span class="side-label">{{ refreshingLibrary ? "刷新中…" : "刷新作品库" }}</span>
         </button>
         <button type="button" class="side-quick" title="打开设置" @click="openSettings()">
           <Settings :size="15" /><span class="side-label">设置</span>

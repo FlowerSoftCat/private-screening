@@ -76,6 +76,18 @@ export async function importBackup(src: string): Promise<BackupReport> {
   return invoke<BackupReport>("import_backup", { src });
 }
 
+export interface AudioRemovalReport {
+  files: number;
+  bytesBefore: number;
+  bytesAfter: number;
+  audioRemoved: boolean;
+}
+
+/** 永久移除视频/实况文件中的音轨；视频流不重新编码。 */
+export async function removeWorkAudio(rel: string, files: string[]): Promise<AudioRemovalReport> {
+  return invoke<AudioRemovalReport>("remove_work_audio", { rel, files });
+}
+
 export type DirListing = { path: string; parent: string | null; dirs: { name: string; path: string }[]; files: string[]; roots: string[] };
 export async function listDirectory(path?: string): Promise<DirListing> {
   return invoke<DirListing>("list_directory", { path: path || null });
@@ -102,6 +114,11 @@ export async function pickBrowser(): Promise<string | null> {
   return invoke<string | null>("pick_browser");
 }
 
+/** 在客户端内置浏览器窗口打开链接（不调用系统浏览器）。仅 http/https，校验在 Rust 侧完成。 */
+export async function openInAppBrowser(url: string): Promise<void> {
+  await invoke("open_in_app_browser", { url });
+}
+
 /** 打开外部链接；browser 为空时用系统默认浏览器。仅 http/https，校验在 Rust 侧完成。 */
 export async function openUrl(url: string, browser?: string): Promise<void> {
   await invoke("open_url", { url, browser: browser || null });
@@ -122,8 +139,20 @@ export async function saveOverrides(overrides: Overrides): Promise<number> {
   return invoke<number>("save_overrides", { overrides });
 }
 
+/** 当前客户端是否以 Windows 管理员权限运行。 */
+export async function isElevated(): Promise<boolean> {
+  if (!hasTauri()) return false;
+  return invoke<boolean>("is_elevated");
+}
+
 export async function revealPath(path: string): Promise<void> {
   await invoke("reveal_path", { path });
+}
+
+/** 把作品相对路径转换为媒体目录下的完整 Windows 路径。 */
+export async function mediaAbsPath(rel: string): Promise<string> {
+  if (!rel) return "";
+  return invoke<string>("media_abs_path", { rel });
 }
 
 export async function toggleMaximize(): Promise<void> {
@@ -139,6 +168,16 @@ function queueWindowAction<T>(action: () => Promise<T>): Promise<T> {
   const next = windowAction.then(action, action);
   windowAction = next.then(() => undefined, () => undefined);
   return next;
+}
+
+/** 启动时铺满窗口：最大化但保留任务栏，不是隐藏任务栏的客户端全屏。 */
+export function maximizeClientWindow(): Promise<void> {
+  return queueWindowAction(async () => {
+    if (!hasTauri()) return;
+    if (await isFullscreen()) await setFullscreen(false);
+    const win = getCurrentWindow();
+    if (!(await win.isMaximized())) await win.maximize();
+  });
 }
 
 /**

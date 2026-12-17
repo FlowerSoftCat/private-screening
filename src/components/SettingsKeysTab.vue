@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted } from "vue";
 import { Keyboard, RotateCcw } from "lucide-vue-next";
 import {
   KEY_ACTIONS, actionKeyLabel, addKey, assignKey, cancelKeyCapture,
   keyCapture, keyCaptureActive, keyFromEvent, keyLabel,
-  removeKey, resetKeymap, startKeyCapture, ui
+  removeKey, resetKeymap, startKeyCapture
 } from "../lib/store";
+import { SETTINGS_DRAFT_KEY } from "../lib/preferences";
+
+const ui = inject(SETTINGS_DRAFT_KEY)!;
+const label = (action: any) => actionKeyLabel(action, ui);
 
 const playerActions = computed(() => KEY_ACTIONS.filter((a) => a.scope === "player"));
 const globalActions = computed(() => KEY_ACTIONS.filter((a) => a.scope === "global"));
 
 function begin(action: string, slot: number) { startKeyCapture(action as never, slot); }
-function remove(action: string, slot: number) { removeKey(action as never, slot); }
+function remove(action: string, slot: number) { removeKey(action as never, slot, ui); }
 function add(action: string) { addKey(action as never); }
 
 function onCapture(e: KeyboardEvent) {
@@ -25,7 +29,7 @@ function onCapture(e: KeyboardEvent) {
   if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) return;
   const key = keyFromEvent(e);
   if (!key || !keyCapture.action) return;
-  assignKey(keyCapture.action, keyCapture.slot, key);
+  assignKey(keyCapture.action, keyCapture.slot, key, ui);
 }
 
 onMounted(() => window.addEventListener("keydown", onCapture, true));
@@ -87,8 +91,8 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="key-foot">
-      <span>当前：{{ actionKeyLabel('prevWork') }} / {{ actionKeyLabel('nextWork') }} 切换作品 · {{ actionKeyLabel('seekBack') }} / {{ actionKeyLabel('seekForward') }} 切换进度</span>
-      <button class="btn btn-ghost btn-sm" @click="resetKeymap"><RotateCcw :size="12" />恢复默认按键</button>
+      <span>当前：{{ label('prevWork') }} / {{ label('nextWork') }} 切换作品 · {{ label('seekBack') }} / {{ label('seekForward') }} 切换进度</span>
+      <button class="btn btn-ghost btn-sm" @click="resetKeymap(ui)"><RotateCcw :size="12" />恢复默认按键</button>
     </div>
   </section>
 </template>

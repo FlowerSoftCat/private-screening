@@ -21,6 +21,7 @@ const MAXIMUM_ALLOWED: u32 = 0x0200_0000;
 const SECURITY_IMPERSONATION: i32 = 2;
 const TOKEN_PRIMARY: i32 = 1;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 const STARTF_USESHOWWINDOW: u32 = 0x0000_0001;
 const SW_SHOWNORMAL: u16 = 1;
 
@@ -94,11 +95,9 @@ fn wide(value: &str) -> Vec<u16> {
     std::ffi::OsStr::new(value).encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// 用 explorer 的 shell 令牌启动 exe；成功返回 true。
-pub fn launch_detached(exe: &str, args: &[&str]) -> bool {
-    if exe.contains('"') || args.iter().any(|a| a.contains('"')) {
-        return false;
-    }
+/// 用 explorer 的 shell 令牌执行一条完整命令行；成功创建进程返回 true。
+/// 先带 CREATE_BREAKAWAY_FROM_JOB，失败再去掉该标志重试（某些宿主会给子进程挂 Job）。
+fn create_with_shell_token(command: &str) -> bool {
     unsafe {
         let shell = GetShellWindow();
         if shell.is_null() {
@@ -133,42 +132,66 @@ pub fn launch_detached(exe: &str, args: &[&str]) -> bool {
             return false;
         }
 
-        let mut command = format!("\"{exe}\"");
-        for arg in args {
-            command.push(' ');
-            command.push('"');
-            command.push_str(arg);
-            command.push('"');
-        }
-        let mut cmd_wide = wide(&command);
+        let mut cmd_wide = wide(command);
         let desktop = wide("WinSta0\\Default");
         let mut si: StartupInfoW = std::mem::zeroed();
         si.cb = std::mem::size_of::<StartupInfoW>() as u32;
         si.lp_desktop = desktop.as_ptr() as *mut u16;
         si.dw_flags = STARTF_USESHOWWINDOW;
         si.w_show_window = SW_SHOWNORMAL;
-        let mut pi: ProcessInformation = std::mem::zeroed();
-        let created = CreateProcessWithTokenW(
-            primary,
-            0,
-            ptr::null(),
-            cmd_wide.as_mut_ptr(),
-            CREATE_UNICODE_ENVIRONMENT,
-            ptr::null_mut(),
-            ptr::null(),
-            &si,
-            &mut pi,
-        );
+
+        let mut spawn = |flags: u32| -> bool {
+            let mut pi: ProcessInformation = std::mem::zeroed();
+            let created = CreateProcessWithTokenW(
+                primary,
+                0,
+                ptr::null(),
+                cmd_wide.as_mut_ptr(),
+                flags,
+                ptr::null_mut(),
+                ptr::null(),
+                &si,
+                &mut pi,
+            );
+            if created == 0 {
+                return false;
+            }
+            if !pi.h_process.is_null() {
+                CloseHandle(pi.h_process);
+            }
+            if !pi.h_thread.is_null() {
+                CloseHandle(pi.h_thread);
+            }
+            true
+        };
+
+        let created = spawn(CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB)
+            || spawn(CREATE_UNICODE_ENVIRONMENT);
         CloseHandle(primary);
-        if created == 0 {
-            return false;
-        }
-        if !pi.h_process.is_null() {
-            CloseHandle(pi.h_process);
-        }
-        if !pi.h_thread.is_null() {
-            CloseHandle(pi.h_thread);
-        }
-        true
+        created
     }
+}
+
+/// 用 explorer 的 shell 令牌启动 exe；参数按 Windows 规则自动加引号。
+pub fn launch_detached(exe: &str, args: &[&str]) -> bool {
+    if exe.contains('"') || args.iter().any(|a| a.contains('"')) {
+        return false;
+    }
+    let mut command = format!("\"{exe}\"");
+    for arg in args {
+        command.push(' ');
+        command.push('"');
+        command.push_str(arg);
+        command.push('"');
+    }
+    create_with_shell_token(&command)
+}
+
+/// 原样追加参数（调用方负责引号）。explorer 的 `/select,"路径"` 必须用这种形式：
+/// 自动加引号会变成 `"/select,D:/Project Collection\..."`，Explorer 解析不出来就什么也不做。
+pub fn launch_detached_raw(exe: &str, raw_args: &str) -> bool {
+    if exe.contains('"') {
+        return false;
+    }
+    create_with_shell_token(&format!("\"{exe}\" {raw_args}"))
 }

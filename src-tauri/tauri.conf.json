@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Private Screening",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "identifier": "com.privatescreening.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -42,7 +42,8 @@
     ],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "perMachine",
+        "template": "nsis/installer.nsi"
       }
     }
   }

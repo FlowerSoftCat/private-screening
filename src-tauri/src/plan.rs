@@ -72,6 +72,13 @@ pub fn parse_media_name(filename: &str) -> Option<Value> {
 /// 若对核心名再调一次 `parse_media_name`，会从 `12.00` 处截断、连带丢掉作者。
 /// 建牌/归档拿到的正是这种核心名，所以这里只收尾（图册序号与末尾分隔符），
 /// 不再剥扩展名。
+fn is_media_type_tag(tag: &str) -> bool {
+    matches!(
+        tag.to_lowercase().as_str(),
+        "视频" | "图集" | "实况" | "音频" | "图片" | "图文" | "video" | "photo" | "live" | "image"
+    )
+}
+
 pub(crate) fn parse_core_name(name: &str) -> Option<Value> {
     let mut core = name;
     if let Some(i) = name.rfind('_') {
@@ -101,15 +108,21 @@ pub(crate) fn parse_core_name(name: &str) -> Option<Value> {
     {
         return None;
     }
-    let (type_tag, rest) = rest.split_once('-')?;
-    if type_tag.is_empty() {
+    let (first, after_first) = rest.split_once('-')?;
+    // 抖音文件名不一定有「视频/图集/实况」类型段；不能把任意第一段都当类型，
+    // 否则 2026-12-09 10.00.00-陈述-作品 会把作者识别成「作品」。
+    let type_tag = if is_media_type_tag(first.trim()) { first.trim() } else { "" };
+    let author_part = if type_tag.is_empty() { rest } else { after_first };
+    // 连续分隔符：2026-12-08 11.08.34-视频---187-回复@某人...
+    let author_part = author_part.trim_start_matches('-');
+    if author_part.is_empty() {
         return None;
     }
-    let (author, caption) = match rest.split_once('-') {
+    let (author, caption) = match author_part.split_once('-') {
         Some((a, c)) => (a, Some(c)),
-        None => (rest, None),
+        None => (author_part, None),
     };
-    if author.is_empty() {
+    if author.trim().is_empty() {
         return None;
     }
     Some(json!({
@@ -122,6 +135,40 @@ pub(crate) fn parse_core_name(name: &str) -> Option<Value> {
 }
 
 /// 作品名：优先文案；没有文案时退回「日期 时间-类型」。
+#[cfg(test)]
+mod tests {
+    use super::parse_media_name;
+
+    #[test]
+    fn parses_repeated_separator_author() {
+        let parsed = parse_media_name(
+            "2026-12-08 11.08.34-视频---187-回复@财神孙女儿的评论 很多宝宝.mp4",
+        )
+        .expect("filename should parse");
+        assert_eq!(parsed.get("author").and_then(|v| v.as_str()), Some("187"));
+        assert!(parsed
+            .get("caption")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .starts_with("回复@"));
+    }
+
+    #[test]
+    fn parses_author_without_type_tag() {
+        let parsed = parse_media_name("2026-12-09 10.00.00-陈述-新作品.mp4").unwrap();
+        assert_eq!(parsed.get("author").and_then(|v| v.as_str()), Some("陈述"));
+        assert_eq!(parsed.get("typeTag").and_then(|v| v.as_str()), Some(""));
+        assert_eq!(parsed.get("caption").and_then(|v| v.as_str()), Some("新作品"));
+    }
+
+    #[test]
+    fn keeps_normal_filename_parsing() {
+        let parsed = parse_media_name("2026-12-09 14.00.00-视频-Alice-测试作品.mp4").unwrap();
+        assert_eq!(parsed.get("author").and_then(|v| v.as_str()), Some("Alice"));
+        assert_eq!(parsed.get("caption").and_then(|v| v.as_str()), Some("测试作品"));
+    }
+}
+
 pub fn work_name_of(parsed: &Value) -> String {
     let cap = parsed
         .get("caption")
@@ -1081,6 +1128,7 @@ pub fn collect_media(root: &Path, media: &Path) -> MediaScan {
                             "kind": a.get("kind").cloned().unwrap_or(json!("bgm")),
                         })).collect::<Vec<_>>()).unwrap_or_default(),
                         "pinnedAt": m.get("pinnedAt").and_then(Value::as_u64).unwrap_or(0),
+                        "audioRemoved": m.get("audioRemoved").and_then(Value::as_bool).unwrap_or(false),
                     }),
                 );
             }

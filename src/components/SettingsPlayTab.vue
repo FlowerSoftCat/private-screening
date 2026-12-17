@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { inject } from "vue";
 import { Columns3, Eye, Gauge, Monitor, PlayCircle, Repeat, Volume2 } from "lucide-vue-next";
 import NumberStepper from "./NumberStepper.vue";
-import { PA_COL_MAX, PA_COL_MIN, actionKeyLabel, setPlayerAuthorCols, ui } from "../lib/store";
+import { PA_COL_MAX, PA_COL_MIN, actionKeyLabel, setPlayerAuthorCols } from "../lib/store";
+import { SETTINGS_DRAFT_KEY } from "../lib/preferences";
+
+const ui = inject(SETTINGS_DRAFT_KEY)!;
 
 </script>
 
@@ -13,7 +17,7 @@ import { PA_COL_MAX, PA_COL_MIN, actionKeyLabel, setPlayerAuthorCols, ui } from 
 
   <section class="settings-block is-toggle">
     <div><div class="settings-label"><Monitor :size="14" />悬停信息卡</div><p class="settings-hint">悬停作品时展开作者、日期、文件数与快捷操作；关闭后仍可右键打开菜单。单击始终直接播放。</p></div>
-    <button class="switch" :class="{ 'is-on': ui.hoverInfo }" :aria-pressed="ui.hoverInfo" @click="ui.hoverInfo = !ui.hoverInfo"><span></span></button>
+    <button class="switch" :class="{ 'is-on': ui.hoverInfo }" :aria-pressed="ui.hoverInfo" title="悬停信息卡开关" @click="ui.hoverInfo = !ui.hoverInfo"><span></span></button>
   </section>
 
   <section class="settings-block">
@@ -27,12 +31,12 @@ import { PA_COL_MAX, PA_COL_MIN, actionKeyLabel, setPlayerAuthorCols, ui } from 
 
   <section class="settings-block is-toggle">
     <div><div class="settings-label"><Monitor :size="14" />底部状态条</div><p class="settings-hint">右下角显示启动耗时、作品数与本地服务状态。</p></div>
-    <button class="switch" :class="{ 'is-on': ui.statusStrip }" :aria-pressed="ui.statusStrip" @click="ui.statusStrip = !ui.statusStrip"><span></span></button>
+    <button class="switch" :class="{ 'is-on': ui.statusStrip }" :aria-pressed="ui.statusStrip" title="底部状态条开关" @click="ui.statusStrip = !ui.statusStrip"><span></span></button>
   </section>
 
   <section class="settings-block is-toggle">
     <div><div class="settings-label"><Volume2 :size="14" />静音启动</div><p class="settings-hint">打开播放器时默认静音；播放器内仍可随时取消静音（快捷键 {{ actionKeyLabel('toggleMute') }}）。</p></div>
-    <button class="switch" :class="{ 'is-on': ui.startMuted }" :aria-pressed="ui.startMuted" @click="ui.startMuted = !ui.startMuted"><span></span></button>
+    <button class="switch" :class="{ 'is-on': ui.startMuted }" :aria-pressed="ui.startMuted" title="静音启动开关" @click="ui.startMuted = !ui.startMuted"><span></span></button>
   </section>
 
   <section class="settings-block is-split">
@@ -42,12 +46,12 @@ import { PA_COL_MAX, PA_COL_MIN, actionKeyLabel, setPlayerAuthorCols, ui } from 
 
   <section class="settings-block is-toggle">
     <div><div class="settings-label"><Eye :size="14" />记住沉浸模式</div><p class="settings-hint">开启后关闭播放器再打开仍保持；关闭时只在关闭播放器后重置，播放中切换作品不会退出沉浸。</p></div>
-    <button class="switch" :class="{ 'is-on': ui.rememberImmersive }" :aria-pressed="ui.rememberImmersive" @click="ui.rememberImmersive = !ui.rememberImmersive"><span></span></button>
+    <button class="switch" :class="{ 'is-on': ui.rememberImmersive }" :aria-pressed="ui.rememberImmersive" title="记住沉浸模式开关" @click="ui.rememberImmersive = !ui.rememberImmersive"><span></span></button>
   </section>
 
   <section class="settings-block is-toggle">
     <div><div class="settings-label"><Eye :size="14" />显示文案信息</div><p class="settings-hint">播放器左下角显示作者、日期与文案；关闭后仅保留画面与进度条。</p></div>
-    <button class="switch" :class="{ 'is-on': ui.showCaption }" :aria-pressed="ui.showCaption" @click="ui.showCaption = !ui.showCaption"><span></span></button>
+    <button class="switch" :class="{ 'is-on': ui.showCaption }" :aria-pressed="ui.showCaption" title="播放器文案显示开关" @click="ui.showCaption = !ui.showCaption"><span></span></button>
   </section>
 
   <section class="settings-block is-split">
@@ -62,7 +66,7 @@ import { PA_COL_MAX, PA_COL_MIN, actionKeyLabel, setPlayerAuthorCols, ui } from 
       <NumberStepper v-model="ui.playerAuthorCols" :min="PA_COL_MIN" :max="PA_COL_MAX" suffix="列" title="播放页作者栏列数" />
     </div>
     <div class="seg is-wide">
-      <button v-for="n in [3, 4, 5]" :key="n" :class="{ 'is-on': ui.playerAuthorCols === n }" @click="setPlayerAuthorCols(n)">{{ n }} 列</button>
+      <button v-for="n in [3, 4, 5]" :key="n" :class="{ 'is-on': ui.playerAuthorCols === n }" @click="setPlayerAuthorCols(n, ui)">{{ n }} 列</button>
     </div>
   </section>
   <section class="settings-block is-split">

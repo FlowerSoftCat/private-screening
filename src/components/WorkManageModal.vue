@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { X, Pin, Trash2, Save, Music2, FolderOpen } from "lucide-vue-next";
+import { X, Pin, Trash2, Save, Music2, FolderOpen, VolumeX } from "lucide-vue-next";
 import { manage } from "../lib/manage";
-import { revealPath, thumbUrl } from "../lib/api";
-import { closeWorkManage, refreshAfterWrite, shelves, toast, workManage, works } from "../lib/store";
+import { removeWorkAudio, revealPath, thumbUrl } from "../lib/api";
+import { beginOperation, closeWorkManage, endOperation, refreshAfterWrite, shelves, toast, workManage, works } from "../lib/store";
+import { askConfirm } from "../lib/confirm";
 
 const busy = ref("");
 const title = ref("");
@@ -14,6 +15,21 @@ const bgmPath = ref("");
 const bgmRemove = ref("");
 const confirmDelete = ref(false);
 const shelfBusy = ref("");
+watch([busy, shelfBusy], ([b, s]) => {
+  const label = b || (s ? "更新板块归属" : "");
+  if (!label) {
+    endOperation();
+    return;
+  }
+  const detail = label.includes("删除")
+    ? "正在删除作品并清理关联文件，请稍候…"
+    : label.includes("背景音")
+      ? "正在重新封装视频流，可能需要几秒…"
+      : label.includes("保存")
+        ? "正在写入作品信息和文件，请稍候…"
+        : "正在更新作品库，请稍候…";
+  beginOperation(label, detail);
+});
 
 // 刷新作品库后 workManage 仍是旧对象；始终按 id 取最新一份，置顶/板块状态才不会回退。
 const work = computed(() => {
@@ -34,14 +50,14 @@ watch(work, (w) => {
 function fail(e: unknown) {
   toast(typeof e === "string" ? e : e instanceof Error ? e.message : String(e), "error");
 }
-async function run(label: string, fn: () => Promise<any>, rescan = false, close = false) {
+async function run(label: string, fn: () => Promise<any>, rescan = false, close = false, success?: string) {
   if (busy.value) return;
   busy.value = label;
   try {
     const r = await fn();
     if (r && r.ok === false) throw new Error(r.reason || label + "失败");
     await refreshAfterWrite(rescan);
-    toast(label + "完成", "ok");
+    toast(success || label + "完成", "ok");
     if (close) closeWorkManage();
   } catch (e) {
     fail(e);
@@ -70,7 +86,7 @@ async function toggleShelf(id: string) {
 }
 async function togglePin() {
   if (!work.value) return;
-  await run(pinned.value ? "取消置顶" : "置顶", () => manage.setWorkPin(work.value!.rel, !pinned.value), true);
+  await run(pinned.value ? "取消置顶" : "置顶", () => manage.setWorkPin(work.value!.rel, !pinned.value), true, false, pinned.value ? "已取消置顶" : "已置顶");
 }
 async function saveEdit() {
   const w = work.value;
@@ -81,26 +97,46 @@ async function saveEdit() {
     author: author.value.trim() || undefined,
     renameFiles: renameFiles.value,
     applyAuthorToAll: applyAuthorToAll.value
-  }), true, true);
+  }), true, true, "作品信息已更新");
 }
 async function removeWork() {
   const w = work.value;
   if (!w) return;
-  await run("删除作品", () => manage.deleteWork(w.rel), true, true);
+  await run("删除作品", () => manage.deleteWork(w.rel), true, true, "作品已删除");
 }
 async function addBgm() {
   const w = work.value;
   const p = bgmPath.value.trim();
   if (!w || !p) return;
-  await run("添加背景音乐", () => manage.addWorkBgm(w.rel, [p], "copy"), true);
+  await run("添加背景音乐", () => manage.addWorkBgm(w.rel, [p], "copy"), true, false, "背景音乐已添加");
   bgmPath.value = "";
 }
 async function removeBgm() {
   const w = work.value;
   const f = bgmRemove.value.trim();
   if (!w || !f) return;
-  await run("移除背景音乐", () => manage.removeWorkBgm(w.rel, f), true);
+  await run("移除背景音乐", () => manage.removeWorkBgm(w.rel, f), true, false, "背景音乐已移除");
   bgmRemove.value = "";
+}
+
+async function stripAudio() {
+  const w = work.value;
+  if (!w || w.audioRemoved) return;
+  const ok = await askConfirm({
+    title: "去除背景音",
+    message: "将永久移除这个视频/实况文件中的音轨。\n\n· 视频画面会用流复制，不重新编码，画质无损；\n· 文件体积会减少（少掉的只是音频轨）；\n· 操作不可逆，不能恢复原音频。",
+    confirmText: "永久去除",
+    cancelText: "取消",
+    danger: true
+  });
+  if (!ok) return;
+  await run(
+    "去除背景音",
+    () => removeWorkAudio(w.rel, w.files.map((f) => f.name)),
+    true,
+    false,
+    "背景音已永久去除"
+  );
 }
 async function reveal() {
   if (!work.value) return;
@@ -161,12 +197,22 @@ async function reveal() {
               <button class="btn btn-primary btn-sm" :disabled="!!busy" @click="saveEdit">保存并写盘</button>
             </section>
 
-            <section class="settings-block">
+            <section v-if="work.kind === 'gallery' || work.kind === 'image'" class="settings-block">
               <div class="settings-label"><Music2 :size="14" />背景音乐</div>
               <div class="wm-field"><label>音频路径</label><input v-model="bgmPath" class="lib-root-input" placeholder="绝对路径，复制进作品目录" /></div>
               <button class="btn btn-ghost btn-sm" :disabled="!bgmPath.trim() || !!busy" @click="addBgm">添加（复制）</button>
               <div class="wm-field"><label>移除文件名</label><input v-model="bgmRemove" class="lib-root-input" placeholder="作品目录内的音频文件名" /></div>
               <button class="btn btn-ghost btn-sm" :disabled="!bgmRemove.trim() || !!busy" @click="removeBgm">移除</button>
+            </section>
+
+            <section v-if="work.kind === 'video' || work.kind === 'live'" class="settings-block">
+              <div class="settings-label"><VolumeX :size="14" />去除背景音</div>
+              <p class="settings-hint">永久移除视频/实况文件里的音轨，只保留画面。视频流不重新编码，画质无损；文件体积会减少音频轨那一部分。不可逆，只处理视频类媒体。</p>
+              <button
+                class="btn btn-ghost btn-sm"
+                :disabled="!!busy || !!work.audioRemoved"
+                @click="stripAudio"
+              >{{ work.audioRemoved ? "已去除背景音" : "去除背景音…" }}</button>
             </section>
 
             <section class="settings-block">
@@ -182,6 +228,11 @@ async function reveal() {
               <button v-if="!confirmDelete" class="btn btn-ghost btn-sm" @click="confirmDelete = true">删除…</button>
               <button v-else class="btn btn-primary btn-sm" :disabled="!!busy" @click="removeWork">确认删除</button>
             </section>
+          </div>
+
+          <div v-if="busy" class="op-progress">
+            <div class="op-progress-label">{{ busy }}…</div>
+            <div class="op-progress-track"><i></i></div>
           </div>
 
           <footer class="settings-foot">

@@ -890,6 +890,157 @@ async fn import_backup(src: String, state: State<'_, AppState>) -> Result<Backup
         .map_err(|e| format!("导入任务失败：{e}"))?
 }
 
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioRemovalReport {
+    files: usize,
+    bytes_before: u64,
+    bytes_after: u64,
+    audio_removed: bool,
+}
+
+fn is_video_media_name(name: &str) -> bool {
+    let ext = Path::new(name)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "wmv" | "flv" | "mpeg" | "mpg" | "ts" | "3gp"
+    )
+}
+
+/// 永久移除视频文件里的音轨：只做音频轨丢弃，视频流 -c:v copy，不重新编码。
+fn remove_work_audio_blocking(root: &Path, rel: &str, files: &[String]) -> Result<AudioRemovalReport, String> {
+    let media = writes::media_root(root);
+    let rel_path = writes::safe_rel(rel).ok_or_else(|| "无效的作品路径".to_string())?;
+    let abs = media.join(&rel_path);
+    if !abs.is_file() {
+        return Err("作品文件不存在".into());
+    }
+    let dir = abs.parent().ok_or_else(|| "无法定位作品目录".to_string())?;
+    if !dir.starts_with(&media) {
+        return Err("作品路径越界".into());
+    }
+    if writes::read_work_meta(dir)
+        .and_then(|m| m.get("audioRemoved").and_then(|v| v.as_bool()))
+        .unwrap_or(false)
+    {
+        return Err("该作品已经去除过背景音".into());
+    }
+
+    let mut targets: Vec<PathBuf> = Vec::new();
+    let names: Vec<String> = if files.is_empty() {
+        abs.file_name()
+            .map(|n| vec![n.to_string_lossy().to_string()])
+            .unwrap_or_default()
+    } else {
+        files.to_vec()
+    };
+    for name in &names {
+        if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+            continue;
+        }
+        if !is_video_media_name(name) {
+            continue;
+        }
+        let path = dir.join(name);
+        if path.is_file() && !targets.iter().any(|p| p == &path) {
+            targets.push(path);
+        }
+    }
+    if targets.is_empty() {
+        return Err("该作品没有可处理的视频文件（只处理视频/实况中的视频）".into());
+    }
+
+    let ffmpeg = std::env::var("LUMEN_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let mut temps: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut bytes_before = 0u64;
+
+    for target in &targets {
+        let size = std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+        bytes_before += size;
+        let ext = target
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_else(|| "mp4".to_string());
+        let stem = target
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "video".to_string());
+        let temp = dir.join(format!(
+            ".{stem}.audio-remove.{}.{}",
+            std::process::id(),
+            ext
+        ));
+        let _ = std::fs::remove_file(&temp);
+
+        let output = std::process::Command::new(&ffmpeg)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+            .arg(target)
+            .args(["-map", "0:v:0", "-c:v", "copy", "-an", "-map_metadata", "0"])
+            .arg(&temp)
+            .output()
+            .map_err(|e| format!("无法启动 ffmpeg（{}）：{e}", ffmpeg))?;
+        if !output.status.success() {
+            let _ = std::fs::remove_file(&temp);
+            for (_, t) in &temps {
+                let _ = std::fs::remove_file(t);
+            }
+            let detail = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "去除背景音失败：{}",
+                detail.lines().last().unwrap_or("ffmpeg 返回错误").trim()
+            ));
+        }
+        if !temp.is_file() || std::fs::metadata(&temp).map(|m| m.len()).unwrap_or(0) == 0 {
+            let _ = std::fs::remove_file(&temp);
+            for (_, t) in &temps {
+                let _ = std::fs::remove_file(t);
+            }
+            return Err("ffmpeg 没有生成有效的输出文件".into());
+        }
+        temps.push((target.clone(), temp));
+    }
+
+    let mut bytes_after = 0u64;
+    for (target, temp) in &temps {
+        std::fs::rename(temp, target)
+            .map_err(|e| format!("替换视频文件失败（文件可能正在播放）：{e}"))?;
+        bytes_after += std::fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+    }
+
+    let mut meta = writes::read_work_meta(dir).ok_or_else(|| "找不到作品 work.json".to_string())?;
+    meta.insert("audioRemoved".into(), serde_json::json!(true));
+    meta.insert("audioRemovedAt".into(), serde_json::json!(writes::now_ms()));
+    writes::write_work_meta(dir, &meta)?;
+
+    Ok(AudioRemovalReport {
+        files: targets.len(),
+        bytes_before,
+        bytes_after,
+        audio_removed: true,
+    })
+}
+
+#[tauri::command]
+async fn remove_work_audio(
+    rel: String,
+    files: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<AudioRemovalReport, String> {
+    let root = state.library.read().await.root.clone();
+    if root.is_empty() {
+        return Err("作品库尚未载入".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_work_audio_blocking(Path::new(&root), &rel, &files)
+    })
+    .await
+    .map_err(|e| format!("去除背景音任务失败：{e}"))?
+}
+
 #[tauri::command]
 async fn pick_browser() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(pick_browser_blocking)
@@ -954,6 +1105,94 @@ fn open_url(url: String, browser: Option<String>) -> Result<(), String> {
     crate::url::open_external(&url, browser.as_deref())
 }
 
+/// 在客户端内开一个独立的内置浏览器窗口（WebView2），不调用系统浏览器。
+/// 链接校验与外部打开走同一套白名单：仅允许 http/https。
+#[tauri::command]
+async fn open_in_app_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let url = crate::url::validate_external_url(&url)?;
+    let parsed = tauri::Url::parse(&url).map_err(|e| format!("链接格式无效：{e}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let label = format!("browser-{stamp}");
+    // 关键：必须给内置浏览器窗口指定真实磁盘上的独立 WebView2 数据目录。
+    // 不指定时 WebView2 会用默认路径；dev 运行在 subst 盘 / 管理员进程下时写不进去，
+    // 窗口能出来但一直是白屏（页面永远加载不了）。
+    let browser_data = data_dir().join("webview2-browser");
+    if let Err(e) = std::fs::create_dir_all(&browser_data) {
+        eprintln!("[lumen] browser data dir error: {e}");
+        return Err(format!("创建内置浏览器数据目录失败：{e}"));
+    }
+    let win = WebviewWindowBuilder::new(&app, label, WebviewUrl::External(parsed))
+        .title("Private Screening · 内置浏览器")
+        .inner_size(1180.0, 820.0)
+        .min_inner_size(640.0, 480.0)
+        .data_directory(browser_data)
+        .center()
+        .build()
+        .map_err(|e| format!("打开内置浏览器失败：{e}"))?;
+    let _ = win.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn is_elevated() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn IsUserAnAdmin() -> i32;
+        }
+        unsafe { IsUserAnAdmin() != 0 }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+async fn media_abs_path(rel: String, state: State<'_, AppState>) -> Result<String, String> {
+    let media_root = state.library.read().await.media_dir.clone();
+    if media_root.trim().is_empty() {
+        return Err("还没有设置媒体目录".into());
+    }
+    let p = std::path::Path::new(&media_root).join(&rel);
+    Ok(p.to_string_lossy().to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_open(file: &str, params: Option<&str>) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show: i32,
+        ) -> isize;
+    }
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
+    let filew: Vec<u16> = OsStr::new(file).encode_wide().chain(std::iter::once(0)).collect();
+    let paramw: Option<Vec<u16>> = params.map(|v| OsStr::new(v).encode_wide().chain(std::iter::once(0)).collect());
+    unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            op.as_ptr(),
+            filew.as_ptr(),
+            paramw.as_ref().map(|v| v.as_ptr()).unwrap_or(ptr::null()),
+            ptr::null(),
+            1,
+        ) > 32
+    }
+}
+
 #[tauri::command]
 async fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), String> {
     let media_root = state.library.read().await.media_dir.clone();
@@ -961,26 +1200,44 @@ async fn reveal_path(path: String, state: State<'_, AppState>) -> Result<(), Str
     let p = if raw.is_absolute() {
         raw.to_path_buf()
     } else {
-        std::path::PathBuf::from(media_root).join(raw)
+        if media_root.trim().is_empty() {
+            return Err("还没有设置作品库目录".into());
+        }
+        std::path::PathBuf::from(&media_root).join(raw)
     };
     if !p.exists() {
         return Err(format!("路径不存在：{}", p.display()));
     }
+    let is_dir = p.is_dir();
+    // 不要 canonicalize：Windows 上它会返回扩展长度前缀（反斜杠问号开头），explorer 不认。
+    let abs = p.clone();
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("explorer");
-        cmd.arg(format!("/select,{}", p.display()));
-        cmd.spawn().map_err(|e| e.to_string())?;
+        // 直接让 Windows Shell 打开文件夹。不要用 CreateProcessWithTokenW 启动
+        // explorer.exe：实测会触发 0xc0000142（Explorer 无法在复制令牌下初始化）。
+        let folder = if is_dir {
+            abs.clone()
+        } else {
+            abs.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| abs.clone())
+        };
+        if shell_execute_open(&folder.to_string_lossy(), None) {
+            return Ok(());
+        }
+        std::process::Command::new("explorer")
+            .arg(folder.as_os_str())
+            .spawn()
+            .map_err(|e| format!("打开资源管理器失败：{e}"))?;
+        return Ok(());
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let parent = if p.is_dir() { p.as_path() } else { p.parent().unwrap_or(p.as_path()) };
+        let parent = if is_dir { abs.as_path() } else { abs.parent().unwrap_or(abs.as_path()) };
         std::process::Command::new("xdg-open")
             .arg(parent)
             .spawn()
             .map_err(|e| e.to_string())?;
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1041,6 +1298,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             api_port,
             reload_library,
+            is_elevated,
+            media_abs_path,
             reveal_path,
             get_settings,
             get_overrides,
@@ -1055,7 +1314,9 @@ pub fn run() {
             import_config,
             export_backup,
             import_backup,
+            remove_work_audio,
             open_url,
+            open_in_app_browser,
             set_client_fullscreen,
             client_fullscreen
         ])

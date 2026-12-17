@@ -368,6 +368,7 @@ mod tests {
             category: None,
             pinned: false,
             pinned_at: None,
+        audio_removed: false,
             added: None,
             in_own_dir: false,
             has_meta: false,
