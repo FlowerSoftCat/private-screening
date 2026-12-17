@@ -14,7 +14,7 @@
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-2-2C2A26?style=flat-square&logo=tauri&logoColor=EADFCC">
   <img alt="Vue" src="https://img.shields.io/badge/Vue-3-2C2A26?style=flat-square&logo=vue.js&logoColor=EADFCC">
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-2C2A26?style=flat-square&logo=rust&logoColor=EADFCC">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.6.0-CEAC7A?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.7.0-CEAC7A?style=flat-square">
   <img alt="Local first" src="https://img.shields.io/badge/local--first-no%20upload-CEAC7A?style=flat-square">
 </p>
 
@@ -228,7 +228,7 @@ npm run desktop:build -- --no-bundle
 src-tauri/target/release/
 ├─ private-screening.exe
 ├─ WebView2Loader.dll
-└─ bundle/nsis/Private Screening_0.6.0_x64-setup.exe
+└─ bundle/nsis/Private Screening_0.7.0_x64-setup.exe
 ~~~
 
 绿色版 = private-screening.exe + WebView2Loader.dll，二者必须同目录。
